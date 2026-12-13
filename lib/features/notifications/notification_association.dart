@@ -92,10 +92,11 @@ class NotificationAssociations
   Future<int> refresh(NotificationInbox inbox) => _serialize(() async {
     if (!ref.mounted) return 0;
     final events = {
-      if (inbox.authorized)
-        for (final notice in inbox.entries.reversed)
+      for (final notice in inbox.entries.reversed)
+        if (inbox.authorized || notice.local)
           for (final event in notice.analysis?.events ?? <ExtractedEvent>[])
-            if (event.kind != EventKind.newEvent)
+            if (event.kind != EventKind.newEvent &&
+                event.validity != EventValidity.invalid)
               notificationTaskId(notice, event): (notice: notice, event: event),
     };
     if (events.isEmpty) {
@@ -111,8 +112,9 @@ class NotificationAssociations
 
     for (final MapEntry(key: id, value: value) in events.entries) {
       final (:notice, :event) = value;
-      final link = links[id];
-      if (link == null && links.containsKey(id)) {
+      final linkId = _linkId(id, event);
+      final link = links[linkId];
+      if (link == null && links.containsKey(linkId)) {
         next[id] = const NotificationAssociation(dismissed: true);
         continue;
       }
@@ -137,7 +139,7 @@ class NotificationAssociations
         next[id] = _linked(id, event, candidate, plan);
       } else if (match.automatic case final candidate?) {
         next[id] = _linked(id, event, candidate, plan);
-        links[id] = (day: day, taskId: candidate.task.id);
+        links[linkId] = (day: day, taskId: candidate.task.id);
         savedLink = true;
       } else {
         next[id] = NotificationAssociation(candidates: match.candidates);
@@ -168,7 +170,7 @@ class NotificationAssociations
     final links = await store.read();
     NotificationAssociation result;
     if (candidate == null) {
-      links[id] = null;
+      links[_linkId(id, event)] = null;
       result = const NotificationAssociation(dismissed: true);
     } else {
       final plan = await repository.load(candidate.day);
@@ -181,12 +183,17 @@ class NotificationAssociations
         task,
         candidate.evidence,
       );
-      links[id] = (day: candidate.day, taskId: task.id);
+      links[_linkId(id, event)] = (day: candidate.day, taskId: task.id);
       result = _linked(id, event, current, plan);
     }
     await store.write(links);
     if (ref.mounted) state = {...state, id: result};
   });
+
+  // Corrections can change which task matches. Keep the applied-plan marker
+  // stable, but only reuse matching decisions for the same revision.
+  String _linkId(String id, ExtractedEvent event) =>
+      event.revision == 0 ? id : '$id@${event.revision}';
 
   NotificationAssociation _linked(
     String id,

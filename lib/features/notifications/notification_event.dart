@@ -9,6 +9,7 @@ import 'notification_inbox.dart';
 /// Stable task id for an extracted event. The notification page and the
 /// automatic import share it so an event is only ever added once.
 String notificationTaskId(AndroidNotice notice, ExtractedEvent event) {
+  if (event.stableId case final id?) return id;
   final key = jsonEncode([
     notice.key,
     event.kind.name,
@@ -33,5 +34,7 @@ int? eventMinutes(String? time) {
 DateTime? eventDate(String? date) {
   if (date == null) return null;
   final day = DateTime.tryParse(date);
-  return day != null && planDayKey(day) == date ? planDay(day) : null;
+  return day != null && day.year >= 1 && planDayKey(day) == date
+      ? planDay(day)
+      : null;
 }

@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../notifications/notification_event.dart';
+import '../notifications/notification_inbox.dart';
 import 'day_picker.dart';
 import 'itinerary.dart';
 import 'plan_controller.dart';
@@ -13,6 +15,7 @@ class TaskDraft {
     required this.id,
     required this.title,
     this.location,
+    this.priority = TaskPriority.normal,
     this.people = const [],
     this.start,
     this.duration,
@@ -21,6 +24,7 @@ class TaskDraft {
   final String id;
   final String title;
   final String? location;
+  final TaskPriority priority;
   final List<String> people;
   final int? start;
   final int? duration;
@@ -60,7 +64,8 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
       ? widget.task?.start ?? 14 * 60
       : widget.draft!.start;
   late Timing _timing = widget.task?.timing ?? Timing.flexible;
-  late TaskPriority _priority = widget.task?.priority ?? TaskPriority.normal;
+  late TaskPriority _priority =
+      widget.task?.priority ?? widget.draft?.priority ?? TaskPriority.normal;
   late final _after = {...?widget.task?.after};
   String? _error;
   bool _saving = false;
@@ -73,6 +78,51 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
     _duration.dispose();
     _transfer.dispose();
     super.dispose();
+  }
+
+  Future<void> _showSource() async {
+    try {
+      final inbox = await NotificationInbox.read();
+      if (!mounted) return;
+      final notice = inbox.entries
+          .where(
+            (item) =>
+                (item.local || inbox.authorized) &&
+                item.analysis?.events.any(
+                      (event) =>
+                          notificationTaskId(item, event) == widget.task!.id,
+                    ) ==
+                    true,
+          )
+          .firstOrNull;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('事件来源'),
+          scrollable: true,
+          content: notice == null
+              ? const Text('最近 7 天的收件箱中已找不到这条原文。')
+              : SelectableText(
+                  [
+                    '${notice.source} · ${planDayLabel(notice.localPostedAt)} ${clockTime(notice.localPostedAt.hour * 60 + notice.localPostedAt.minute)}',
+                    if (notice.title.isNotEmpty) notice.title,
+                    notice.text,
+                  ].join('\n\n'),
+                ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('暂时无法读取来源，请重试。')));
+      }
+    }
   }
 
   Future<void> _pickTime() async {
@@ -223,6 +273,12 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
               : '编辑行程',
         ),
         actions: [
+          if (widget.task?.id.startsWith('notice-') == true)
+            IconButton(
+              onPressed: _showSource,
+              icon: const Icon(Icons.source_outlined),
+              tooltip: '查看事件来源',
+            ),
           if (widget.task != null)
             IconButton(
               onPressed: _saving ? null : _delete,

@@ -128,9 +128,8 @@ class _SettingsPageState extends State<SettingsPage> {
     } catch (_) {
       if (mounted) {
         setState(() => _blockApi = previous);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('调试设置保存失败，请重试。')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('调试设置保存失败，请重试。')));
       }
     } finally {
       if (mounted) setState(() => _savingDebug = false);
@@ -138,9 +137,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _push(Widget page) async {
-    await Navigator.of(
-      context,
-    ).push<void>(MaterialPageRoute(builder: (_) => page));
+    await Navigator.of(context)
+        .push<void>(MaterialPageRoute(builder: (_) => page));
     if (mounted) _load();
   }
 
@@ -235,7 +233,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       leading: const Icon(Icons.notifications_outlined),
                       title: const Text('查看最近通知'),
                       subtitle: Text(
-                        '最近 7 天 · ${_inbox?.entries.length ?? 0} 条',
+                        '含手动输入和分享文本 · 近 7 天 ${_inbox?.entries.length ?? 0} 条',
                       ),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () => _push(

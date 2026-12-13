@@ -360,6 +360,11 @@ internal object NotificationExtractor {
                 if (clipped != text) notes.add("$where 的 $key 超过 $LOCATION_LIMIT 字，已截断")
                 event.put(key, clipped)
             }
+            if (!event.isNull("priority") && event.optString("priority") !in setOf("high", "normal", "low")) {
+                event.remove("priority")
+            }
+            val confidence = (event.opt("confidence") as? Number)?.toDouble()
+            if (confidence == null || confidence !in 0.0..1.0) event.remove("confidence")
             if (!event.isNull("tentative")) {
                 require(event.opt("tentative") is Boolean) { "$where 的 tentative 不是 true 或 false" }
             }
@@ -408,7 +413,7 @@ internal object NotificationExtractor {
     private val eventFields = setOf(
         "kind", "title", "date", "time", "original_date", "original_time", "delay_minutes",
         "duration_minutes", "location", "original_location", "people", "activity",
-        "tentative", "reference", "evidence",
+        "tentative", "reference", "evidence", "priority", "confidence",
     )
 
     /** 与行程编辑器保持一致：名称最多 48 字，地点最多 64 字。 */
@@ -434,6 +439,8 @@ duration_minutes：明确的时长（分钟），如“参观 90 分钟”填 90
 location：新地点，正文明确写到才填；original_location 是变更前的旧地点。
 people：参与人姓名数组，最多 8 个，只填通知标题或正文里明确出现的人名，例如通知标题是“小明”、正文说“我今天下午要晚到”，people 就是 ["小明"]；“大家”“各位”、群名、应用名都不算人名；没有就填 []。
 activity：这次事件涉及的活动名称或类型，如“看展”“项目评审”“开会”“航班”，用于和已有行程对照；不确定填 null；“迟到”“改期”这类变化本身不是活动。
+priority：明确紧急、重要、必须出席填 high，明确可选、不着急填 low，其余填 normal。
+confidence：对事件类型和关键字段的提取置信度，填 0 到 1 的数字。时间含糊、信息矛盾时低于 0.7。
 tentative：出现“可能”“大概”“还不确定”时填 true，否则填 null。
 reference：车次、航班号等行程编号，只填明确的编号，否则 null。
 evidence：通知标题或正文里的一段连续原文，原样照抄并保留标点和措辞，不超过 60 字，用来证明事件来自通知。

@@ -71,12 +71,15 @@ class ScheduleMatcher {
         .toSet();
     final people = <String>{
       for (final person in event.people)
-        if (notice.title.contains(person) || notice.text.contains(person))
+        if (event.revision > 0 ||
+            notice.title.contains(person) ||
+            notice.text.contains(person))
           _normalize(person),
       if (RegExp(
             r'^[\p{L}·]{2,12}$',
             unicode: true,
           ).hasMatch(notice.title.trim()) &&
+          event.revision == 0 &&
           (event.kind == EventKind.delayed ||
               RegExp(r'我|本人').hasMatch(original)))
         _normalize(notice.title.trim()),
@@ -98,7 +101,7 @@ class ScheduleMatcher {
           people.any(
             (person) => knownPeople.contains(person) || title.contains(person),
           ) ||
-          knownPeople.any(normalizedOriginal.contains);
+          (event.revision == 0 && knownPeople.any(normalizedOriginal.contains));
       final numberMatch = referenceInNotice && title.contains(reference);
       final timeMatch = time == task.start;
       final placeMatch = oldLocation.length >= 2 && oldLocation == place;

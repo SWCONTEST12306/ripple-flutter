@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ripple_app/features/itinerary/itinerary.dart';
 import 'package:ripple_app/features/itinerary/plan_controller.dart';
+import 'package:ripple_app/features/notifications/event_text.dart';
 import 'package:ripple_app/features/notifications/notification_analysis.dart';
 import 'package:ripple_app/features/notifications/notification_association.dart';
 import 'package:ripple_app/features/notifications/notification_event.dart';
@@ -15,6 +16,270 @@ import 'package:ripple_app/features/notifications/notification_inbox.dart';
 import 'package:ripple_app/main.dart';
 
 void main() {
+  test(
+    'labeled times and uncertain notifications are handled conservatively',
+    () {
+      final event = ExtractedEvent.fromJson(
+        EventText.suggest('项目评审，时间：15:30，地点：A1会议室', DateTime(2026, 12, 13)),
+      );
+      expect(event.time, '15:30');
+      expect(event.title, '项目评审');
+      expect(event.location, 'A1会议室');
+      expect(eventDate('0000-01-01'), isNull);
+      final uncertain = ExtractedEvent.fromJson({
+        'kind': 'new',
+        'title': '评审',
+        'time': '15:30',
+        'evidence': '也许15:30评审',
+      });
+      expect(uncertain.validity, EventValidity.pending);
+    },
+  );
+
+  test('a meeting moved from tomorrow afternoon has no invented old time', () {
+    const message = '明天下午的会议提前到上午十点。';
+    final day = DateTime(2026, 12, 31, 23, 55);
+    final fields = EventText.suggest(message, day);
+    expect(EventText.suggest(message, day), fields);
+    final event = ExtractedEvent.fromJson(fields);
+    expect(event.kind, EventKind.changed);
+    expect(event.title, '会议');
+    expect(event.originalDate, '2027-01-01');
+    expect(event.originalTime, isNull);
+    expect(event.date, '2027-01-01');
+    expect(event.time, '10:00');
+    expect(event.evidence, message);
+  });
+
+  test(
+    'local parsing covers priority, place, cancellation, delays and bad times',
+    () {
+      ExtractedEvent parse(String text) => ExtractedEvent.fromJson(
+        EventText.suggest(text, DateTime(2026, 12, 13)),
+      );
+      final meeting = parse('重要：明天下午三点半在A1会议室召开项目评审');
+      expect(meeting.title, '项目评审');
+      expect(meeting.location, 'A1会议室');
+      expect(meeting.priority, TaskPriority.high);
+      expect(meeting.time, '15:30');
+      final cancelled = parse('取消明天09:00的例会');
+      expect(cancelled.kind, EventKind.cancelled);
+      expect(cancelled.originalTime, '09:00');
+      expect(cancelled.time, isNull);
+      final late = parse('小明可能晚到40分钟');
+      expect(late.delayMinutes, 40);
+      expect(late.people, ['小明']);
+      expect(parse('我今天下午可能要晚到40分钟').people, isEmpty);
+      expect(late.validity, EventValidity.pending);
+      expect(parse('会议 26:30').time, isNull);
+      expect(parse('2026-02-30 项目评审').date, isNull);
+    },
+  );
+
+  test(
+    'only confident fresh system events auto-import, retaining priority',
+    () async {
+      final repository = _MemoryPlans();
+      final importer = NotificationImporter(
+        repository: repository,
+        writes: PlanWrites(),
+        store: _MemoryImportStore(),
+        onChanged: (_) {},
+      );
+      AndroidNotice make(
+        String key,
+        Map<String, dynamic> extras, {
+        bool local = false,
+      }) => AndroidNotice.fromMap({
+        ..._notice(),
+        'key': key,
+        'local': local,
+        'analysis': jsonEncode({
+          'summary': '评审',
+          'events': [
+            {
+              'kind': 'new',
+              'title': '评审',
+              'date': '2026-12-14',
+              'time': '14:00',
+              'evidence': '明天14:00评审',
+              ...extras,
+            },
+          ],
+        }),
+      });
+      final inbox = NotificationInbox(true, [
+        make('high', {'priority': 'high', 'confidence': 0.95}),
+        make('tentative', {'tentative': true}),
+        make('low', {'confidence': 0.41}),
+        make('invalid', {'validity': 'invalid'}),
+        make('local', {}, local: true),
+        make('edited', {'revision': 1}),
+      ]);
+      expect((await importer.sync(inbox: inbox)).added, 1);
+      expect((await importer.sync(inbox: inbox)).added, 0);
+      expect(
+        repository.days.values.single.tasks.single.priority,
+        TaskPriority.high,
+      );
+    },
+  );
+
+  testWidgets(
+    'shared text without notification access opens a review and supports correction',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const channel = MethodChannel('ripple/event-text');
+      const text = '明天15:30在A1会议室召开项目评审';
+      var consumed = false;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (consumed) return null;
+        consumed = true;
+        return text;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final entries = <Map<String, Object?>>[];
+      _mockChannels(
+        messenger,
+        model: () => null,
+        onModelSave: (_) {},
+        sources: () => {'authorized': false, 'master': false},
+        onSourcesSave: (_) {},
+        inbox: () => {'authorized': false, 'entries': entries},
+        saveEvent: (data) {
+          if (entries.isEmpty) {
+            expect(data['shared'], true);
+            expect(data['text'], text);
+            entries.add({
+              ..._notice(),
+              'key': 'input:1',
+              'local': true,
+              'text': text,
+              'source': '分享文本',
+              'title': '',
+            });
+          } else {
+            expect(data['previous'], entries.single['analysis']);
+          }
+          entries.single['analysis'] = data['analysis'];
+          return 'input:1';
+        },
+      );
+      final repository = _MemoryPlans();
+      await tester.pumpWidget(_app(repository, _MemoryImportStore()));
+      await tester.pumpAndSettle();
+      expect(find.text('分享文本'), findsOneWidget);
+      expect(find.text('项目评审'), findsOneWidget);
+      expect(entries, isEmpty);
+      await tester.tap(find.text('保存事件'));
+      await tester.pumpAndSettle();
+      expect(find.text('核对事件'), findsOneWidget);
+      final notice = AndroidNotice.fromMap(entries.single);
+      final id = notificationTaskId(notice, notice.analysis!.events.single);
+      await tester.tap(find.text('核对事件'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField).first, '设计评审');
+      await tester.tap(find.text('保存事件'));
+      await tester.pumpAndSettle();
+      final saved = AndroidNotice.fromMap(entries.single);
+      final event = saved.analysis!.events.single;
+      expect(event.title, '设计评审');
+      expect(event.evidence, text);
+      expect(notificationTaskId(saved, event), id);
+      expect(repository.days, isEmpty);
+      expect(find.text('加入行程'), findsOneWidget);
+    },
+  );
+
+  test(
+    'local changes relink after correction and stop contributing once invalid',
+    () async {
+      final day = DateTime(2026, 11, 25);
+      final repository = _MemoryPlans()
+        ..days[day] = SavedPlan(const Planner().example());
+      final links = _MemoryLinkStore();
+      final container = ProviderContainer(
+        overrides: [
+          planRepositoryProvider.overrideWithValue(repository),
+          notificationLinkStoreProvider.overrideWithValue(links),
+        ],
+      );
+      addTearDown(container.dispose);
+      final associations = container.read(
+        notificationAssociationsProvider.notifier,
+      );
+      Future<NotificationAssociation?> refresh(
+        String title,
+        int revision, {
+        bool invalid = false,
+      }) async {
+        final notice = AndroidNotice.fromMap({
+          ..._delayNotice(),
+          'local': true,
+          'title': '',
+          'text': '行程变更',
+          'analysis': jsonEncode({
+            'summary': title,
+            'events': [
+              {
+                'kind': 'changed',
+                'title': title,
+                'original_date': '2026-11-25',
+                'time': '14:45',
+                'evidence': '行程变更',
+                'stable_id': 'notice-one',
+                'revision': revision,
+                'validity': invalid ? 'invalid' : 'valid',
+              },
+            ],
+          }),
+        });
+        await associations.refresh(NotificationInbox(false, [notice]));
+        return container.read(notificationAssociationsProvider)['notice-one'];
+      }
+
+      expect((await refresh('与朋友集合', 1))?.target?.task.title, '与朋友集合');
+      expect((await refresh('展馆入场', 2))?.target?.task.title, '展馆入场');
+      expect(await refresh('展馆入场', 3, invalid: true), isNull);
+      expect(repository.days[day]!.tasks.first.start, 14 * 60);
+    },
+  );
+
+  testWidgets('manual entry requires a title and cancelling leaves no record', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    _mockChannels(
+      tester.binding.defaultBinaryMessenger,
+      model: () => null,
+      onModelSave: (_) {},
+      sources: () => {'authorized': false, 'master': false},
+      onSourcesSave: (_) {},
+      inbox: () => {'authorized': false, 'entries': []},
+    );
+    final repository = _MemoryPlans();
+    await tester.pumpWidget(_app(repository, _MemoryImportStore()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('添加行程'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('录入事件'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存事件'));
+    await tester.pumpAndSettle();
+    expect(find.text('请填写事件名称'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField).first, '明天下午的会议提前到上午十点。');
+    await tester.tap(find.text('从原文填入下方字段'));
+    await tester.pumpAndSettle();
+    expect(find.text('会议'), findsOneWidget);
+    expect(find.text('新 10:00'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(repository.days, isEmpty);
+  });
+
   testWidgets('the settings page stores the model and the readable apps', (
     tester,
   ) async {
@@ -669,6 +934,7 @@ void _mockChannels(
   required Map<String, Object?> Function() sources,
   required void Function(Map<String, Object?> arguments) onSourcesSave,
   required Map<String, Object?> Function() inbox,
+  String Function(Map<String, Object?>)? saveEvent,
   void Function()? onOpenSettings,
 }) {
   const methods = MethodChannel('ripple/notifications');
@@ -711,6 +977,9 @@ void _mockChannels(
     if (call.method == 'openSettings') {
       onOpenSettings?.call();
       return null;
+    }
+    if (call.method == 'saveEvent' && saveEvent != null) {
+      return saveEvent(Map<String, Object?>.from(call.arguments as Map));
     }
     expect(call.method, 'inbox');
     return inbox();

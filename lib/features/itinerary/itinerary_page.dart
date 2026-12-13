@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../image_schedule/image_schedule_channel.dart';
 import '../image_schedule/image_schedule_flow.dart';
+import '../notifications/event_editor.dart';
 import '../notifications/notification_association.dart';
 import '../notifications/notification_import.dart';
 import '../notifications/notification_inbox.dart';
@@ -43,6 +44,8 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
   bool _imageBusy = false;
   bool _imageAgain = false;
   bool _addMenuOpen = false;
+  static const _textChannel = MethodChannel('ripple/event-text');
+  bool _takingText = false;
 
   bool get _notificationsAvailable =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -58,6 +61,8 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
       onResume: _onResume,
     );
     if (_notificationsAvailable) {
+      _textChannel.setMethodCallHandler((_) async => _takeSharedText());
+      WidgetsBinding.instance.addPostFrameCallback((_) => _takeSharedText());
       _notificationChanges = NotificationInbox.changes.listen(
         (_) => _syncNotifications(),
         onError: (Object _) => _syncNotifications(),
@@ -75,6 +80,7 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
 
   @override
   void dispose() {
+    if (_notificationsAvailable) _textChannel.setMethodCallHandler(null);
     _notificationChanges?.cancel();
     _imageShares?.cancel();
     _appLifecycle.dispose();
@@ -237,9 +243,8 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('图片识别失败，请重试。')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('图片识别失败，请重试。')));
       }
     } finally {
       _imageBusy = false;
@@ -248,6 +253,48 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
         unawaited(_takeSharedImage());
       }
     }
+  }
+
+  Future<void> _takeSharedText() async {
+    if (_takingText || !mounted) return;
+    _takingText = true;
+    try {
+      while (mounted) {
+        final text = await _textChannel.invokeMethod<String>('take');
+        if (text == null || !mounted) return;
+        await _recordEvent(text);
+      }
+    } on MissingPluginException {
+      // Older hosts do not support text sharing.
+    } on PlatformException {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('读取分享文本失败，请重新分享。')));
+      }
+    } finally {
+      _takingText = false;
+    }
+  }
+
+  Future<void> _recordEvent([String? text]) async {
+    _closeAddMenu();
+    final key = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => EventEditor(
+          sharedText: text,
+          day: text == null ? _day : planDay(DateTime.now()),
+        ),
+      ),
+    );
+    if (!mounted || key == null) return;
+    unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) =>
+              NotificationInboxPage(onViewPlan: _viewPlan, initialKey: key),
+        ),
+      ),
+    );
   }
 
   void _closeAddMenu() {
@@ -353,8 +400,7 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
     child: child,
   );
 
-  /// On Android the plus button expands into two actions: create a task from
-  /// the form, or read an image. Other platforms keep the single add button.
+  /// Android also accepts local event text and images.
   Widget _addButton() {
     if (!_imageScheduleAvailable) {
       return FloatingActionButton(
@@ -370,12 +416,20 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
       children: [
         if (_addMenuOpen) ...[
           _addMenuItem(
+            label: '录入事件',
+            icon: Icons.text_snippet_outlined,
+            onPressed: _working ? null : _recordEvent,
+          ),
+          const SizedBox(height: 12),
+          _addMenuItem(
             label: '图片识别日程',
             icon: Icons.image_search,
-            onPressed: _working ? null : () {
-              _closeAddMenu();
-              unawaited(_startImageSchedule());
-            },
+            onPressed: _working
+                ? null
+                : () {
+                    _closeAddMenu();
+                    unawaited(_startImageSchedule());
+                  },
           ),
           const SizedBox(height: 12),
           _addMenuItem(

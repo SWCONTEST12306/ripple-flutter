@@ -240,10 +240,16 @@ class NotificationImporter {
     }
 
     for (final notice in inbox.entries.reversed) {
+      if (notice.local || notice.sensitive) continue;
       final analysis = notice.analysis;
       if (analysis == null) continue;
       for (final event in analysis.events) {
-        if (event.kind != EventKind.newEvent) continue;
+        if (event.kind != EventKind.newEvent ||
+            event.revision > 0 ||
+            event.taskDay != null ||
+            event.validity != EventValidity.valid) {
+          continue;
+        }
         final start = eventMinutes(event.time);
         if (start == null) continue;
         final id = notificationTaskId(notice, event);
@@ -268,6 +274,7 @@ class NotificationImporter {
                 duration: duration,
                 location: location,
                 timing: Timing.flexible,
+                priority: event.priority,
                 people: event.people,
               ),
             ], appliedTitle: plan.appliedTitle),

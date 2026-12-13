@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.AtomicFile
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
 import org.json.JSONException
@@ -22,6 +23,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.TimeZone
+import java.util.UUID
 import java.util.concurrent.Executors
 
 class RippleNotificationListener : NotificationListenerService() {
@@ -210,16 +212,76 @@ internal object NotificationInbox {
         }
     }
 
+    // Explicit input stays separate from the listener and its model queue.
+    private fun inputFile(context: Context) = AtomicFile(File(context.noBackupFilesDir, "event-inputs.json"))
+
+    private fun inputs(context: Context): List<NotificationRecord> {
+        val file = inputFile(context)
+        val current = read(file)
+        val next = recent(current)
+        if (next != current) write(file, next)
+        return next
+    }
+
+    fun saveEvent(context: Context, call: MethodCall, result: MethodChannel.Result) {
+        worker.execute {
+            try {
+                val key = call.argument<String>("key")
+                val analysis = requireNotNull(call.argument<String>("analysis"))
+                val savedKey: String
+                if (key == null) {
+                    val now = System.currentTimeMillis()
+                    savedKey = "input:" + UUID.randomUUID()
+                    val notice = NotificationEntry(
+                        savedKey, "", if (call.argument<Boolean>("shared") == true) "分享文本" else "手动输入",
+                        "", requireNotNull(call.argument<String>("text")), now,
+                        TimeZone.getDefault().getOffset(now) / 60_000,
+                    )
+                    val entry = NotificationRecord(notice, analysis)
+                    write(inputFile(context), recent(listOf(entry) + inputs(context)))
+                } else {
+                    savedKey = key
+                    // A chat app may reuse the notification key while the editor is open.
+                    val expected = call.argument<String>("previous")?.ifEmpty { null }
+                    val postedAt = call.argument<Number>("postedAt")?.toLong()
+                    fun replace(entries: List<NotificationRecord>): List<NotificationRecord> {
+                        val index = entries.indexOfFirst {
+                            it.notice.key == key && it.notice.postedAt == postedAt && it.analysis == expected
+                        }
+                        require(index >= 0)
+                        return entries.toMutableList().apply {
+                            this[index] = NotificationRecord(this[index].notice, analysis)
+                        }
+                    }
+                    if (call.argument<Boolean>("local") == true) {
+                        write(inputFile(context), replace(inputs(context)))
+                    } else {
+                        require(hasAccess(context))
+                        update(context) { replace(recent(it)) }
+                        require(hasAccess(context))
+                    }
+                }
+                main.post { result.success(savedKey) }
+                notifyObservers()
+            } catch (_: IllegalArgumentException) {
+                main.post { result.error("stale", "原始消息已更新或过期，请刷新后再试。", null) }
+            } catch (_: IOException) {
+                main.post { result.error("save", "保存失败，请重试。", null) }
+            }
+        }
+    }
+
     fun snapshot(context: Context, result: MethodChannel.Result) {
         worker.execute {
             try {
                 val authorized = hasAccess(context)
-                val entries = records(context)
+                val entries = (records(context) + inputs(context)).sortedByDescending { it.notice.postedAt }
                 val settings = runCatching { ModelSettings.current(context) }.getOrNull()
                 val sources = runCatching { NotificationSources.current(context) }.getOrNull()
                 main.post {
                     result.success(mapOf("authorized" to authorized, "entries" to entries.map {
                         it.toMap() + mapOf(
+                            "local" to it.notice.key.startsWith("input:"),
                             "automatic" to (settings != null && sources?.analyzes(it.notice) == true),
                             "sensitive" to it.notice.sensitive,
                             "retrying" to (it.error != null && it.retryAt != Long.MAX_VALUE),

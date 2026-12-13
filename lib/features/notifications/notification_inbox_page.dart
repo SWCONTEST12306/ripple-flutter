@@ -8,6 +8,7 @@ import '../itinerary/itinerary.dart';
 import '../itinerary/plan_controller.dart';
 import '../itinerary/review_page.dart';
 import '../itinerary/task_editor.dart';
+import 'event_editor.dart';
 import 'notification_analysis.dart';
 import 'notification_association.dart';
 import 'notification_event.dart';
@@ -21,10 +22,12 @@ class NotificationInboxPage extends ConsumerStatefulWidget {
     super.key,
     required this.onViewPlan,
     this.associationsFirst = false,
+    this.initialKey,
   });
 
   final ValueChanged<DateTime> onViewPlan;
   final bool associationsFirst;
+  final String? initialKey;
 
   @override
   ConsumerState<NotificationInboxPage> createState() =>
@@ -37,6 +40,7 @@ class _NotificationInboxPageState extends ConsumerState<NotificationInboxPage> {
   late final StreamSubscription<dynamic> _changes;
   String? _error;
   int _refreshVersion = 0;
+  bool _openedInitial = false;
 
   @override
   void initState() {
@@ -46,7 +50,7 @@ class _NotificationInboxPageState extends ConsumerState<NotificationInboxPage> {
       (_) => _refresh(),
       onError: (Object _) => _refresh(),
     );
-    _refresh();
+    _refresh(match: true);
   }
 
   @override
@@ -74,6 +78,15 @@ class _NotificationInboxPageState extends ConsumerState<NotificationInboxPage> {
         _error = '本机通知读取失败，请重试。';
       });
       return;
+    }
+    if (!_openedInitial && widget.initialKey != null) {
+      final entry = inbox.entries
+          .where((e) => e.key == widget.initialKey)
+          .firstOrNull;
+      if (entry != null && ModalRoute.of(context)?.isCurrent == true) {
+        _openedInitial = true;
+        _view(entry);
+      }
     }
     if (match) {
       try {
@@ -105,6 +118,7 @@ class _NotificationInboxPageState extends ConsumerState<NotificationInboxPage> {
       builder: (_) => _NotificationDetail(
         noticeKey: notice.key,
         inbox: _inbox,
+        refresh: () => _refresh(match: true),
         onViewPlan: widget.onViewPlan,
       ),
     ),
@@ -112,7 +126,7 @@ class _NotificationInboxPageState extends ConsumerState<NotificationInboxPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('最近通知')),
+    appBar: AppBar(title: const Text('最近通知与事件')),
     body: SafeArea(
       child: Center(
         child: ConstrainedBox(
@@ -134,7 +148,7 @@ class _NotificationInboxPageState extends ConsumerState<NotificationInboxPage> {
     if (inbox == null) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (!inbox.authorized) {
+    if (!inbox.authorized && inbox.entries.isEmpty) {
       return _empty(
         '开启系统通知读取权限后，可以查看最近的通知。',
         action: FilledButton(
@@ -187,7 +201,18 @@ class _NotificationInboxPageState extends ConsumerState<NotificationInboxPage> {
                 [
                   '${notice.source} · ${_postedAt(notice)}',
                   if (result != null)
-                    result.summary
+                    [
+                      result.summary,
+                      if (result.events.any(
+                        (e) => e.validity == EventValidity.pending,
+                      ))
+                        '待确认'
+                      else if (result.events.isNotEmpty &&
+                          result.events.every(
+                            (e) => e.validity == EventValidity.invalid,
+                          ))
+                        '已失效',
+                    ].join(' · ')
                   else
                     _extractionStatus(notice),
                   if (result == null &&
@@ -234,11 +259,13 @@ class _NotificationDetail extends StatefulWidget {
   const _NotificationDetail({
     required this.noticeKey,
     required this.inbox,
+    required this.refresh,
     required this.onViewPlan,
   });
 
   final String noticeKey;
   final ValueNotifier<NotificationInbox?> inbox;
+  final Future<void> Function() refresh;
   final ValueChanged<DateTime> onViewPlan;
 
   @override
@@ -250,7 +277,21 @@ class _NotificationDetailState extends State<_NotificationDetail> {
   bool _editing = false;
   bool _reviewing = false;
 
-  Future<void> _add(String id, ExtractedEvent event, DateTime? day) async {
+  Future<void> _editEvent(AndroidNotice notice, ExtractedEvent? event) async {
+    final saved = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => EventEditor(notice: notice, event: event),
+      ),
+    );
+    if (mounted && saved != null) await widget.refresh();
+  }
+
+  Future<void> _add(
+    AndroidNotice notice,
+    String id,
+    ExtractedEvent event,
+    DateTime? day,
+  ) async {
     if (_editing) return;
     _editing = true;
     try {
@@ -262,6 +303,7 @@ class _NotificationDetailState extends State<_NotificationDetail> {
               id: id,
               title: event.title,
               location: event.location,
+              priority: event.priority,
               people: event.people,
               start: eventMinutes(event.time),
               duration: event.durationMinutes,
@@ -269,7 +311,25 @@ class _NotificationDetailState extends State<_NotificationDetail> {
           ),
         ),
       );
-      if (mounted && saved != null) setState(() => _added[id] = saved);
+      if (!mounted || saved == null) return;
+      setState(() => _added[id] = saved);
+      if (planDayKey(saved) !=
+          (event.taskDay ?? event.date ?? planDayKey(notice.localPostedAt))) {
+        try {
+          await NotificationInbox.saveEvent(
+            notice: notice,
+            previous: event,
+            text: notice.text,
+            fields: {...event.fields, 'task_day': planDayKey(saved)},
+          );
+        } catch (_) {
+          if (mounted) {
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(const SnackBar(content: Text('行程已保存，原消息的日期关联未更新。')));
+          }
+        }
+      }
     } finally {
       _editing = false;
     }
@@ -282,16 +342,18 @@ class _NotificationDetailState extends State<_NotificationDetail> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('通知详情')),
+    appBar: AppBar(title: const Text('事件详情')),
     body: SafeArea(
       child: ValueListenableBuilder(
         valueListenable: widget.inbox,
         builder: (context, inbox, _) {
           if (inbox == null) return const Center(child: Text('本机通知读取失败。'));
-          if (!inbox.authorized) return const Center(child: Text('通知读取权限已关闭。'));
           final notice = inbox.entries
               .where((entry) => entry.key == widget.noticeKey)
               .firstOrNull;
+          if (!inbox.authorized && notice?.local != true) {
+            return const Center(child: Text('通知读取权限已关闭。'));
+          }
           if (notice == null) return const Center(child: Text('这条通知已不在收件箱中。'));
           return _content(context, notice);
         },
@@ -335,17 +397,33 @@ class _NotificationDetailState extends State<_NotificationDetail> {
                 ),
             ],
             if (result != null) ...[
-              Text('AI 提取结果', style: theme.textTheme.titleMedium),
-              const SizedBox(height: 8),
-              Text(result.summary),
+              Text(
+                notice.local ? '事件信息' : '提取结果',
+                style: theme.textTheme.titleMedium,
+              ),
+              if (result.events.isEmpty || result.events.length > 1)
+                Text(result.summary),
               for (final event in result.events)
                 _EventCard(
                   event,
-                  action: event.kind == EventKind.newEvent
+                  showEvidence:
+                      event.evidence != notice.text &&
+                      event.evidence != notice.title,
+                  onEdit: () => _editEvent(notice, event),
+                  action: event.validity == EventValidity.invalid
+                      ? null
+                      : event.kind == EventKind.newEvent
                       ? _scheduleAction(notice, event)
                       : _associationAction(notice, event),
                 ),
             ],
+            if (!notice.sensitive &&
+                (result?.events.isEmpty ?? !notice.automatic))
+              TextButton.icon(
+                onPressed: () => _editEvent(notice, null),
+                icon: const Icon(Icons.edit_note),
+                label: const Text('手动整理事件'),
+              ),
           ],
         ),
       ),
@@ -354,13 +432,13 @@ class _NotificationDetailState extends State<_NotificationDetail> {
 
   Widget _scheduleAction(AndroidNotice notice, ExtractedEvent event) {
     final id = notificationTaskId(notice, event);
-    final day =
-        _added[id] ?? eventDate(event.date) ?? planDay(notice.localPostedAt);
+    final day = eventDate(event.date) ?? planDay(notice.localPostedAt);
+    final linkedDay = _added[id] ?? eventDate(event.taskDay) ?? day;
     return Consumer(
       builder: (context, ref, _) {
         final added =
             ref
-                .watch(itineraryProvider(day))
+                .watch(itineraryProvider(linkedDay))
                 .asData
                 ?.value
                 .tasks
@@ -368,12 +446,12 @@ class _NotificationDetailState extends State<_NotificationDetail> {
             true;
         return added
             ? TextButton.icon(
-                onPressed: () => _viewPlan(day),
+                onPressed: () => _viewPlan(linkedDay),
                 icon: const Icon(Icons.check),
                 label: const Text('已加入 · 查看行程'),
               )
             : FilledButton.tonalIcon(
-                onPressed: () => _add(id, event, day),
+                onPressed: () => _add(notice, id, event, day),
                 icon: const Icon(Icons.event_available_outlined),
                 label: const Text('加入行程'),
               );
@@ -658,7 +736,14 @@ String _extractionStatus(AndroidNotice notice) {
 }
 
 class _EventCard extends StatelessWidget {
-  const _EventCard(this.event, {this.action});
+  const _EventCard(
+    this.event, {
+    required this.onEdit,
+    required this.showEvidence,
+    this.action,
+  });
+  final bool showEvidence;
+  final VoidCallback onEdit;
 
   final ExtractedEvent event;
   final Widget? action;
@@ -679,8 +764,24 @@ class _EventCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(event.kind.label, style: theme.textTheme.labelLarge),
-            Text(event.title, style: theme.textTheme.titleMedium),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(event.kind.label, style: theme.textTheme.labelLarge),
+                      Text(event.title, style: theme.textTheme.titleMedium),
+                    ],
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: onEdit,
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  label: const Text('核对事件'),
+                ),
+              ],
+            ),
             const SizedBox(height: 8),
             if (original.isNotEmpty) Text('原时间　$original'),
             if (time.isNotEmpty)
@@ -691,18 +792,34 @@ class _EventCard extends StatelessWidget {
               const Text('时间待确认'),
             if (event.delayMinutes case final minutes?)
               Text('预计延后　$minutes 分钟'),
-            if (event.tentative ||
-                RegExp(r'可能|大概|不确定').hasMatch(event.evidence))
+            if (event.validity == EventValidity.pending &&
+                event.kind != EventKind.newEvent)
               const Text('变动待确认'),
+            Text(
+              [
+                '重要程度 ${event.priority.label}',
+                event.validity.label,
+                if (event.confidence case final score?)
+                  '提取置信度 ${(score * 100).round()}%',
+                if (event.revision > 0)
+                  '手动保存'
+                else if (event.confidence == null)
+                  '未提供置信度',
+              ].join(' · '),
+              style: theme.textTheme.bodySmall,
+            ),
+            if (event.people.isNotEmpty) Text('参与人　${event.people.join('、')}'),
             if (event.durationMinutes case final minutes?)
               Text('时长　$minutes 分钟'),
             if (event.originalLocation case final location?)
               Text('原地点　$location'),
             if (event.location case final location?) Text('地点　$location'),
             if (event.reference case final reference?) Text('行程编号　$reference'),
-            const SizedBox(height: 8),
-            Text('原文依据', style: theme.textTheme.labelMedium),
-            SelectableText(event.evidence),
+            if (showEvidence) ...[
+              const SizedBox(height: 8),
+              Text('原文依据', style: theme.textTheme.labelMedium),
+              SelectableText(event.evidence),
+            ],
             if (action != null) ...[const SizedBox(height: 12), action!],
           ],
         ),
@@ -715,7 +832,7 @@ String _postedAt(AndroidNotice notice) {
   final at = notice.localPostedAt;
   final hour = at.hour.toString().padLeft(2, '0');
   final minute = at.minute.toString().padLeft(2, '0');
-  return '${at.month}月${at.day}日 $hour:$minute';
+  return '${at.year}年${at.month}月${at.day}日 $hour:$minute';
 }
 
 Future<void> _openModelSettings(BuildContext context) => Navigator.of(

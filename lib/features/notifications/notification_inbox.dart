@@ -13,6 +13,8 @@ class AndroidNotice {
       text = map['text'] as String,
       postedAt = map['postedAt'] as int,
       utcOffsetMinutes = map['utcOffsetMinutes'] as int,
+      local = map['local'] == true,
+      rawAnalysis = map['analysis'] as String?,
       automatic = map['automatic'] == true,
       sensitive = map['sensitive'] == true,
       retrying = map['retrying'] == true,
@@ -26,6 +28,8 @@ class AndroidNotice {
   final String text;
   final int postedAt;
   final int utcOffsetMinutes;
+  final bool local;
+  final String? rawAnalysis;
   final bool automatic;
   final bool sensitive;
   final bool retrying;
@@ -68,6 +72,34 @@ class NotificationInbox {
       for (final entry in data['entries'] as List)
         AndroidNotice.fromMap(entry as Map<Object?, Object?>),
     ]);
+  }
+
+  static Future<String> saveEvent({
+    AndroidNotice? notice,
+    ExtractedEvent? previous,
+    required Map<String, dynamic> fields,
+    required String text,
+    bool shared = false,
+  }) async {
+    final events = notice?.analysis?.events ?? const <ExtractedEvent>[];
+    final updated = [
+      for (final item in events)
+        identical(item, previous) ? fields : item.fields,
+      if (previous == null) fields,
+    ];
+    final key = await _methods.invokeMethod<String>('saveEvent', {
+      'key': notice?.key,
+      'postedAt': notice?.postedAt,
+      'previous': notice?.rawAnalysis,
+      'local': notice?.local,
+      'shared': shared,
+      'text': text,
+      'analysis': jsonEncode({
+        'summary': updated.map((e) => e['title']).join('、'),
+        'events': updated,
+      }),
+    });
+    return key!;
   }
 
   static Future<void> openSettings() => _methods.invokeMethod('openSettings');

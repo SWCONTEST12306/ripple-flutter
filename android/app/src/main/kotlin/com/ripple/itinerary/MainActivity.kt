@@ -19,6 +19,8 @@ class MainActivity : FlutterFragmentActivity() {
     private var sourcesChannel: MethodChannel? = null
     private var logChannel: MethodChannel? = null
     private var debugChannel: MethodChannel? = null
+    private var textChannel: MethodChannel? = null
+    private val pendingTexts = ArrayDeque<String>()
     private var imageChannel: MethodChannel? = null
     private var imageShares: EventChannel? = null
     private var changed: (() -> Unit)? = null
@@ -44,17 +46,29 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
         }
-        // 冷启动时可能是从别的应用分享图片进入的。
-        if (ImageSchedule.acceptShare(this, intent)) {
-            // 消费掉分享意图，避免 Activity 重建时把同一张图再导入一次。
-            setIntent(Intent(this, MainActivity::class.java))
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            acceptShare(intent)
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // 应用已在运行时再次分享，走这里。分享意图不保留在 getIntent() 里。
-        if (ImageSchedule.acceptShare(this, intent)) {
+        acceptShare(intent)
+    }
+
+    private fun acceptShare(intent: Intent) {
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()
+            setIntent(Intent(this, MainActivity::class.java))
+            if (!text.isNullOrEmpty()) {
+                if (text.length > 4000 || pendingTexts.size >= 8) {
+                    android.widget.Toast.makeText(this, "请每次分享一条不超过 4000 字的事件。", android.widget.Toast.LENGTH_LONG).show()
+                    return
+                }
+                pendingTexts.addLast(text)
+                textChannel?.invokeMethod("available", null)
+            }
+        } else if (ImageSchedule.acceptShare(this, intent)) {
             setIntent(Intent(this, MainActivity::class.java))
         }
     }
@@ -71,9 +85,18 @@ class MainActivity : FlutterFragmentActivity() {
         sourcesChannel = NotificationSources.register(applicationContext, messenger)
         logChannel = DiagnosticLog.register(applicationContext, messenger)
         debugChannel = DebugSettings.register(applicationContext, messenger)
+        textChannel = MethodChannel(messenger, "ripple/event-text").apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "take" -> result.success(pendingTexts.removeFirstOrNull())
+                    else -> result.notImplemented()
+                }
+            }
+        }
         inboxChannel = MethodChannel(messenger, "ripple/notifications").apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "saveEvent" -> NotificationInbox.saveEvent(applicationContext, call, result)
                     "inbox" -> NotificationInbox.snapshot(applicationContext, result)
                     "openSettings" -> try {
                         startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -149,6 +172,8 @@ class MainActivity : FlutterFragmentActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         stopObserving()
         stopShareObserving()
+        textChannel?.setMethodCallHandler(null)
+        textChannel = null
         inboxChannel?.setMethodCallHandler(null)
         inboxEvents?.setStreamHandler(null)
         modelChannel?.setMethodCallHandler(null)

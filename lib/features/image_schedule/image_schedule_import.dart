@@ -79,6 +79,7 @@ class ImageScheduleImporter {
         duration: event.durationMinutes ?? 0,
         location: event.location ?? '',
         timing: Timing.flexible,
+        priority: event.priority,
         people: event.people,
       );
       await repository.save(
