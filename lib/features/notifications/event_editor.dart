@@ -584,13 +584,16 @@ class _EventEditorState extends ConsumerState<EventEditor> {
                                 ? '请填写事件名称'
                                 : null,
                           ),
-                          _choice(
-                            '事件类型',
-                            EventKind.values,
-                            _draft.kind,
-                            (v) => v.label,
-                            (v) => _draft.kind = v,
-                          ),
+                          // The home record flow keeps the kind parsed from the
+                          // text; only notification review may change it.
+                          if (editing)
+                            _choice(
+                              '事件类型',
+                              EventKind.values,
+                              _draft.kind,
+                              (v) => v.label,
+                              (v) => _draft.kind = v,
+                            ),
                           if (_draft.kind != EventKind.newEvent) ...[
                             _when(true),
                             TextFormField(

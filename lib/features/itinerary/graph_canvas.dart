@@ -230,11 +230,14 @@ class _Node extends StatelessWidget {
     final hint = selected
         ? ink
         : (connected || conflict ? accent : colors.onSurfaceVariant);
+    final span = task.duration > 0
+        ? '${clockTime(task.start)}-${clockTime(task.end)}'
+        : clockTime(task.start);
     return Semantics(
       selected: selected,
       button: true,
       label:
-          '${clockTime(task.start)} ${task.title}，${task.timing.label}${conflict ? '，时间冲突' : ''}',
+          '$span ${task.title}，${task.timing.label}${conflict ? '，时间冲突' : ''}',
       child: Material(
         color: selected ? accent : colors.surface,
         shape: RoundedRectangleBorder(
@@ -256,8 +259,8 @@ class _Node extends StatelessWidget {
                 Row(
                   children: [
                     Text(
-                      clockTime(task.start),
-                      style: theme.textTheme.labelLarge!.copyWith(
+                      span,
+                      style: theme.textTheme.labelMedium!.copyWith(
                         color: hint,
                         fontWeight: FontWeight.w700,
                         fontFeatures: const [FontFeature.tabularFigures()],
