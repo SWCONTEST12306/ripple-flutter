@@ -77,15 +77,15 @@ class NotificationInbox {
   static Future<String> saveEvent({
     AndroidNotice? notice,
     ExtractedEvent? previous,
-    required Map<String, dynamic> fields,
+    required List<Map<String, dynamic>> events,
     required String text,
     bool shared = false,
   }) async {
-    final events = notice?.analysis?.events ?? const <ExtractedEvent>[];
+    final existing = notice?.analysis?.events ?? const <ExtractedEvent>[];
     final updated = [
-      for (final item in events)
-        identical(item, previous) ? fields : item.fields,
-      if (previous == null) fields,
+      for (final item in existing)
+        identical(item, previous) ? events.single : item.fields,
+      if (previous == null) ...events,
     ];
     final key = await _methods.invokeMethod<String>('saveEvent', {
       'key': notice?.key,

@@ -45,6 +45,12 @@ NotificationImpact notificationImpact(
 ) {
   const planner = Planner();
   final source = candidate.task;
+  if (event.aiReview &&
+      event.validity == EventValidity.pending &&
+      (event.fields['condition'] != null ||
+          event.fields['time_range'] != null)) {
+    return const NotificationImpact(alerts: ['请核对条件或时间范围，确认后将事件标为有效。']);
+  }
   final children = <String, List<ItineraryTask>>{};
   for (final task in tasks) {
     for (final id in task.after) {
@@ -59,7 +65,10 @@ NotificationImpact notificationImpact(
       start ??
       (relativeDelay == null
           ? null
-          : (eventMinutes(event.originalTime) ?? source.start) + relativeDelay);
+          : (event.aiReview
+                    ? source.start
+                    : eventMinutes(event.originalTime) ?? source.start) +
+                relativeDelay);
   final movesToAnotherDay = newDate != null && newDate != candidate.day;
   final alerts = <String>[
     if (event.kind == EventKind.cancelled) '通知提到取消，请核对原行程。',

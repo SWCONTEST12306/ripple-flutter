@@ -149,9 +149,40 @@ class PlanController extends AsyncNotifier<SavedPlan> {
         if (item.id != task.id)
           item.reschedule(
             after: item.after.where((id) => id != task.id).toList(),
+            transfer:
+                item.after.contains(task.id) &&
+                    item.after.every((id) => id == task.id)
+                ? 0
+                : item.transfer,
           ),
     ]),
   );
+
+  Future<void> updateDependencies(
+    SavedPlan reviewed,
+    String id,
+    Set<String> parents,
+    int transfer,
+  ) => _mutate((current) {
+    if (jsonEncode(current.toJson()) != jsonEncode(reviewed.toJson())) {
+      throw const FormatException('行程已更新，请重新核对前置关系。');
+    }
+    if (transfer < 0 ||
+        transfer >= minutesPerDay ||
+        !current.tasks.any((task) => task.id == id)) {
+      throw const FormatException('请检查行程和转场时间。');
+    }
+    return current.withTasks([
+      for (final task in current.tasks)
+        if (task.id == id)
+          task.reschedule(
+            after: parents.toList(),
+            transfer: parents.isEmpty ? 0 : transfer,
+          )
+        else
+          task,
+    ]);
+  });
 
   Future<void> applyOption(
     ReplanOption option,

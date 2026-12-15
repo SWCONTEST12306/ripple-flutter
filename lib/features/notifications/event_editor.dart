@@ -1,15 +1,19 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../itinerary/day_picker.dart';
 import '../itinerary/itinerary.dart';
 import '../itinerary/plan_controller.dart';
+import 'event_context_dialog.dart';
 import 'event_text.dart';
+import 'event_understanding.dart';
 import 'notification_analysis.dart';
 import 'notification_event.dart';
 import 'notification_inbox.dart';
+import 'notification_model.dart';
 
-class EventEditor extends StatefulWidget {
+class EventEditor extends ConsumerStatefulWidget {
   const EventEditor({
     super.key,
     this.notice,
@@ -23,117 +27,93 @@ class EventEditor extends StatefulWidget {
   final DateTime? day;
 
   @override
-  State<EventEditor> createState() => _EventEditorState();
+  ConsumerState<EventEditor> createState() => _EventEditorState();
 }
 
-class _EventEditorState extends State<EventEditor> {
-  final _form = GlobalKey<FormState>();
-  final _text = TextEditingController();
-  final _title = TextEditingController();
-  final _location = TextEditingController();
-  final _oldLocation = TextEditingController();
-  final _delay = TextEditingController();
-  final _duration = TextEditingController();
-  final _people = TextEditingController();
-  final _received = DateTime.now();
-  late EventKind _kind;
-  late TaskPriority _priority;
-  late EventValidity _validity;
-  DateTime? _day, _oldDay;
-  int? _time, _oldTime;
-  bool _saving = false;
+class _EventDraft {
+  _EventDraft(this.event, DateTime? fallback)
+    : evidence = event.evidence,
+      title = event.title.characters.take(48).toString(),
+      kind = event.kind,
+      priority = event.priority,
+      validity = event.validity,
+      location = event.location ?? '',
+      oldLocation = event.originalLocation ?? '',
+      day =
+          eventDate(event.date) ??
+          (event.kind == EventKind.newEvent ? fallback : null),
+      oldDay = eventDate(event.originalDate),
+      time = eventMinutes(event.time),
+      oldTime = eventMinutes(event.originalTime),
+      delay = event.delayMinutes?.toString() ?? '',
+      duration = event.durationMinutes?.toString() ?? '',
+      people = event.people.join('、');
 
-  @override
-  void initState() {
-    super.initState();
-    _text.text = widget.sharedText ?? widget.notice?.text ?? '';
-    if (_text.text.isEmpty && widget.notice != null) {
-      _text.text = widget.notice!.title;
-    }
-    _fill(widget.event ?? _suggest());
+  final ExtractedEvent event;
+  final String evidence;
+  bool selected = true;
+  String title, location, oldLocation, people, delay, duration;
+  EventKind kind;
+  TaskPriority priority;
+  EventValidity validity;
+  DateTime? day, oldDay;
+  int? time, oldTime;
+
+  static String? minuteError(String? s, int max) {
+    if (s == null || s.isEmpty) return null;
+    final value = int.tryParse(s);
+    return value == null || value < 1 || value > max ? '请输入 1 到 $max 分钟' : null;
   }
 
-  ExtractedEvent _suggest() => ExtractedEvent.fromJson(
-    EventText.suggest(
-      _text.text.trim(),
-      widget.notice?.localPostedAt ?? _received,
-    ),
-  );
+  bool get invalid =>
+      title.trim().isEmpty ||
+      (kind == EventKind.delayed && minuteError(delay, 10080) != null) ||
+      (kind != EventKind.cancelled && minuteError(duration, 1439) != null);
 
-  void _fill(ExtractedEvent event) {
-    _title.text = event.title.characters.take(48).toString();
-    _kind = event.kind;
-    _priority = event.priority;
-    _validity = event.validity;
-    _location.text = event.location ?? '';
-    _oldLocation.text = event.originalLocation ?? '';
-    _day =
-        eventDate(event.date) ??
-        (_kind == EventKind.newEvent ? widget.day : null);
-    _oldDay = eventDate(event.originalDate);
-    _time = eventMinutes(event.time);
-    _oldTime = eventMinutes(event.originalTime);
-    _delay.text = event.delayMinutes?.toString() ?? '';
-    _duration.text = event.durationMinutes?.toString() ?? '';
-    _people.text = event.people.join('、');
-  }
-
-  @override
-  void dispose() {
-    for (final controller in [
-      _text,
-      _title,
-      _location,
-      _oldLocation,
-      _delay,
-      _duration,
-      _people,
-    ]) {
-      controller.dispose();
-    }
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    if (_saving || !_form.currentState!.validate()) return;
-    final notice = widget.notice;
-    final previous = widget.event;
-    final title = _title.text.trim();
-    final text = _text.text.trim().isEmpty ? title : _text.text.trim();
-    final original = _kind != EventKind.newEvent;
-    final cancelled = _kind == EventKind.cancelled;
-    final fields = <String, dynamic>{
+  Map<String, dynamic> fields(
+    String source,
+    AndroidNotice? notice,
+    ExtractedEvent? previous,
+  ) {
+    final name = title.trim();
+    final original = kind != EventKind.newEvent;
+    final cancelled = kind == EventKind.cancelled;
+    return {
+      if (event.aiReview) ...event.fields,
       ...?previous?.fields,
-      'title': title,
-      'kind': original ? _kind.name : 'new',
-      'priority': _priority.name,
-      'validity': _validity.name,
-      'tentative': _validity == EventValidity.pending,
-      'date': cancelled || _day == null ? null : planDayKey(_day!),
-      'time': cancelled || _time == null ? null : clockTime(_time!),
-      'original_date': !original || _oldDay == null
+      if (event.aiReview &&
+          (kind != event.kind ||
+              title.trim() != event.title ||
+              oldDay != eventDate(event.originalDate) ||
+              oldTime != eventMinutes(event.originalTime))) ...{
+        'ai_candidates': null,
+        'ai_reason': null,
+        'activity': name,
+      },
+      'title': name,
+      'kind': original ? kind.name : 'new',
+      'priority': priority.name,
+      'validity': validity.name,
+      'tentative': validity == EventValidity.pending,
+      'date': cancelled || day == null ? null : planDayKey(day!),
+      'time': cancelled || time == null ? null : clockTime(time!),
+      'original_date': !original || oldDay == null ? null : planDayKey(oldDay!),
+      'original_time': !original || oldTime == null
           ? null
-          : planDayKey(_oldDay!),
-      'original_time': !original || _oldTime == null
+          : clockTime(oldTime!),
+      'delay_minutes': kind == EventKind.delayed ? int.tryParse(delay) : null,
+      'duration_minutes': cancelled ? null : int.tryParse(duration),
+      'location': cancelled || location.trim().isEmpty ? null : location.trim(),
+      'original_location': !original || oldLocation.trim().isEmpty
           ? null
-          : clockTime(_oldTime!),
-      'delay_minutes': _kind == EventKind.delayed
-          ? int.tryParse(_delay.text)
-          : null,
-      'duration_minutes': cancelled ? null : int.tryParse(_duration.text),
-      'location': cancelled || _location.text.trim().isEmpty
-          ? null
-          : _location.text.trim(),
-      'original_location': !original || _oldLocation.text.trim().isEmpty
-          ? null
-          : _oldLocation.text.trim(),
-      'people': _people.text
+          : oldLocation.trim(),
+      'people': people
           .split(RegExp(r'[、,，\s]+'))
           .where((s) => s.isNotEmpty)
           .toSet()
           .toList(),
-      'evidence': previous?.evidence ?? text,
-      if (previous != null && title != previous.title) 'activity': title,
+      'evidence': event.aiReview ? evidence : previous?.evidence ?? source,
+      if (previous != null && name != previous.title) 'activity': name,
       if (previous != null && notice != null) ...{
         'stable_id': notificationTaskId(notice, previous),
         if (previous.kind == EventKind.newEvent)
@@ -144,12 +124,183 @@ class _EventEditorState extends State<EventEditor> {
       },
       'revision': (previous?.revision ?? 0) + 1,
     };
+  }
+}
+
+class _EventEditorState extends ConsumerState<EventEditor> {
+  final _form = GlobalKey<FormState>();
+  final _text = TextEditingController();
+  final _received = DateTime.now();
+  late List<_EventDraft> _drafts;
+  int _index = 0;
+  bool _saving = false;
+  bool _analyzing = false;
+  bool _sending = false;
+  int _requestId = 0;
+  NotificationModel? _model;
+  late final Future<void> _configuration;
+  String? _parsedText;
+  _EventDraft get _draft => _drafts[_index];
+  bool get _batch => _drafts.length > 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _text.text = widget.sharedText ?? widget.notice?.text ?? '';
+    if (_text.text.isEmpty && widget.notice != null) {
+      _text.text = widget.notice!.title;
+    }
+    _suggest();
+    if (widget.notice == null) {
+      _configuration = _loadModel();
+      if (widget.sharedText != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _analyze();
+        });
+      }
+    }
+  }
+
+  Future<void> _loadModel() async {
+    try {
+      final model = await NotificationModel.read();
+      if (mounted && model != null) setState(() => _model = model);
+    } on Exception {
+      // The local form remains usable when model settings are unavailable.
+    }
+  }
+
+  void _suggest() {
+    final text = _text.text.trim();
+    final base = widget.notice?.localPostedAt ?? _received;
+    _parsedText = text.isEmpty ? null : text;
+    _index = 0;
+    _drafts = [
+      if (widget.event case final event?)
+        _EventDraft(event, widget.day)
+      else if (text.isEmpty)
+        _EventDraft(
+          ExtractedEvent.fromJson(EventText.suggest('', base)),
+          widget.day,
+        )
+      else
+        for (final fields in EventText.suggestAll(text, base))
+          _EventDraft(ExtractedEvent.fromJson(fields), widget.day),
+    ];
+  }
+
+  void _useLocal() {
+    // Ignore any late response after the user has started editing locally.
+    _requestId++;
+    setState(() {
+      _analyzing = false;
+      _sending = false;
+      _suggest();
+    });
+  }
+
+  Future<void> _analyze({bool attach = false}) async {
+    if (_analyzing || _saving || widget.notice != null) return;
+    FocusScope.of(context).unfocus();
+    final text = _text.text.trim();
+    final messages = ScaffoldMessenger.of(context);
+    if (text.isEmpty) {
+      if (_parsedText != null) setState(_suggest);
+      messages.showSnackBar(const SnackBar(content: Text('请先输入原文。')));
+      return;
+    }
+    final id = ++_requestId;
+    setState(() {
+      _analyzing = true;
+      if (!attach && widget.sharedText == null) _suggest();
+    });
+    try {
+      await _configuration;
+      final model = _model;
+      if (!mounted || model == null || id != _requestId) return;
+      final request = attach
+          ? await showDialog<EventUnderstanding>(
+              context: context,
+              builder: (_) => EventContextDialog(
+                model: model,
+                text: text,
+                repository: ref.read(planRepositoryProvider),
+                day: EventUnderstanding.contextDay(text, _received, widget.day),
+              ),
+            )
+          : EventUnderstanding(widget.day ?? planDay(_received), const []);
+      if (request == null || !mounted || id != _requestId) return;
+      setState(() => _sending = true);
+      final events = await request.analyze(model, text, _received);
+      if (!mounted || id != _requestId || _text.text.trim() != text) return;
+      if (events.isEmpty) {
+        messages.showSnackBar(
+          const SnackBar(content: Text('未识别到明确安排，请核对下方内容。')),
+        );
+        return;
+      }
+      setState(() {
+        _parsedText = text;
+        _index = 0;
+        _drafts = [for (final event in events) _EventDraft(event, widget.day)];
+      });
+    } catch (error) {
+      if (!mounted || id != _requestId) return;
+      final reason = error is PlatformException && error.message != null
+          ? error.message!
+          : '模型解析未完成。';
+      messages.showSnackBar(SnackBar(content: Text('$reason请核对下方内容。')));
+    } finally {
+      if (mounted && id == _requestId) {
+        setState(() {
+          _analyzing = false;
+          _sending = false;
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving || _analyzing) return;
+    final notice = widget.notice;
+    final previous = widget.event;
+    final text = _text.text.trim().isEmpty
+        ? _draft.title.trim()
+        : _text.text.trim();
+    if ((_batch || _draft.event.aiReview) && _parsedText != _text.text.trim()) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('原文已修改，请重新从原文填入并核对事件。')));
+      return;
+    }
+    final invalid = _drafts.indexWhere((d) => d.selected && d.invalid);
+    if (invalid >= 0) {
+      setState(() => _index = invalid);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _form.currentState!.validate();
+      });
+      return;
+    }
+    final events = [
+      for (final (index, draft) in _drafts.indexed)
+        if (draft.selected)
+          {
+            ...draft.fields(_batch ? draft.evidence : text, notice, previous),
+            if (_batch) 'source_index': index,
+          },
+    ];
+    if (events.isEmpty) return;
     setState(() => _saving = true);
     try {
       final key = await NotificationInbox.saveEvent(
         notice: notice,
         previous: previous,
-        fields: fields,
+        events: events,
         text: text,
         shared: widget.sharedText != null,
       );
@@ -188,25 +339,25 @@ class _EventEditorState extends State<EventEditor> {
   );
 
   Widget _when(bool old) {
-    final date = old ? _oldDay : _day;
-    final time = old ? _oldTime : _time;
+    final date = old ? _draft.oldDay : _draft.day;
+    final time = old ? _draft.oldTime : _draft.time;
     final prefix = old
         ? '原'
-        : _kind == EventKind.newEvent
+        : _draft.kind == EventKind.newEvent
         ? ''
         : '新';
     void setDay(DateTime? day) => setState(() {
       if (old) {
-        _oldDay = day;
+        _draft.oldDay = day;
       } else {
-        _day = day;
+        _draft.day = day;
       }
     });
     void setTime(int? value) => setState(() {
       if (old) {
-        _oldTime = value;
+        _draft.oldTime = value;
       } else {
-        _time = value;
+        _draft.time = value;
       }
     });
     return Wrap(
@@ -222,7 +373,7 @@ class _EventEditorState extends State<EventEditor> {
           onPressed: () async {
             final selected = await pickPlanDay(
               context,
-              date ?? _oldDay ?? widget.day,
+              date ?? _draft.oldDay ?? widget.day,
             );
             if (mounted && selected != null) setDay(selected);
           },
@@ -255,25 +406,75 @@ class _EventEditorState extends State<EventEditor> {
     );
   }
 
-  Widget _minutes(String label, TextEditingController controller) =>
-      TextFormField(
-        controller: controller,
-        keyboardType: TextInputType.number,
-        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-        decoration: InputDecoration(labelText: label, suffixText: '分钟'),
-        validator: (s) {
-          if (s == null || s.isEmpty) return null;
-          final value = int.tryParse(s);
-          final max = controller == _duration ? 1439 : 10080;
-          return value == null || value < 1 || value > max
-              ? '请输入 1 到 $max 分钟'
-              : null;
-        },
-      );
+  Widget _minutes(
+    String label,
+    String value,
+    int max,
+    ValueChanged<String> update,
+  ) => TextFormField(
+    key: ValueKey(label),
+    initialValue: value,
+    onChanged: update,
+    keyboardType: TextInputType.number,
+    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+    decoration: InputDecoration(labelText: label, suffixText: '分钟'),
+    validator: (s) => _EventDraft.minuteError(s, max),
+  );
+
+  Widget _selection() => SizedBox(
+    height: 64.0 * (_drafts.length > 3 ? 3 : _drafts.length),
+    child: ListView.builder(
+      primary: false,
+      itemCount: _drafts.length,
+      itemExtent: 64,
+      itemBuilder: (context, i) {
+        final d = _drafts[i];
+        final day = d.day ?? d.oldDay;
+        final time = d.time ?? d.oldTime;
+        return ListTile(
+          dense: true,
+          selected: i == _index,
+          selectedTileColor: Theme.of(context).colorScheme.secondaryContainer,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          contentPadding: const EdgeInsets.only(right: 12),
+          leading: Checkbox(
+            value: d.selected,
+            semanticLabel: '保存第${i + 1}项',
+            onChanged: (v) => setState(() => d.selected = v!),
+          ),
+          title: Text(
+            '${i + 1}. ${d.title.isEmpty ? '请填写事件名称' : d.title}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            [
+              d.kind.label,
+              if (day != null) planDayKey(day),
+              if (time != null) clockTime(time),
+            ].join('  '),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: Icon(
+            i == _index ? Icons.edit_outlined : Icons.chevron_right,
+            size: 18,
+          ),
+          onTap: () {
+            FocusScope.of(context).unfocus();
+            setState(() => _index = i);
+          },
+        );
+      },
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
     final editing = widget.notice != null;
+    final count = _drafts.where((d) => d.selected).length;
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -284,131 +485,194 @@ class _EventEditorState extends State<EventEditor> {
               : '录入事件',
         ),
         actions: [
-          TextButton(
-            onPressed: _saving ? null : _save,
-            child: const Text('保存事件'),
-          ),
+          if (_sending)
+            TextButton(onPressed: _useLocal, child: const Text('用本地结果'))
+          else
+            TextButton(
+              onPressed: _saving || _analyzing || count == 0 ? null : _save,
+              child: Text(_batch ? '保存 $count 项' : '保存事件'),
+            ),
         ],
       ),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 640),
-            child: Form(
-              key: _form,
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 12,
-                  children: [
-                    if (editing || widget.sharedText != null) ...[
-                      Text('原文', style: Theme.of(context).textTheme.labelLarge),
-                      SelectableText(widget.event?.evidence ?? _text.text),
-                    ] else ...[
-                      TextFormField(
-                        controller: _text,
-                        maxLines: 3,
-                        minLines: 2,
-                        maxLength: 4000,
-                        decoration: const InputDecoration(
-                          labelText: '原文（选填）',
-                          hintText: '明天下午的会议提前到上午十点。',
-                          counterText: '',
+      body: AbsorbPointer(
+        absorbing: _analyzing || _saving,
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: Form(
+                key: _form,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 12,
+                    children: [
+                      if (editing || widget.sharedText != null) ...[
+                        Text(
+                          '原文',
+                          style: Theme.of(context).textTheme.labelLarge,
                         ),
-                      ),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton.icon(
-                          onPressed: () {
-                            if (_text.text.trim().isNotEmpty) {
-                              setState(() => _fill(_suggest()));
-                            }
-                          },
-                          icon: const Icon(Icons.auto_fix_high_outlined),
-                          label: const Text('从原文填入下方字段'),
-                        ),
-                      ),
-                    ],
-                    TextFormField(
-                      controller: _title,
-                      maxLength: 48,
-                      decoration: const InputDecoration(
-                        labelText: '事件名称',
-                        counterText: '',
-                      ),
-                      validator: (value) =>
-                          value == null || value.trim().isEmpty
-                          ? '请填写事件名称'
-                          : null,
-                    ),
-                    _choice(
-                      '事件类型',
-                      EventKind.values,
-                      _kind,
-                      (v) => v.label,
-                      (v) => _kind = v,
-                    ),
-                    if (_kind != EventKind.newEvent) ...[
-                      _when(true),
-                      TextFormField(
-                        controller: _oldLocation,
-                        maxLength: 64,
-                        decoration: const InputDecoration(
-                          labelText: '原地点',
-                          counterText: '',
-                        ),
-                      ),
-                    ],
-                    if (_kind == EventKind.delayed) _minutes('预计延后', _delay),
-                    if (_kind != EventKind.cancelled) ...[
-                      _when(false),
-                      TextFormField(
-                        controller: _location,
-                        maxLength: 64,
-                        decoration: InputDecoration(
-                          labelText: _kind == EventKind.newEvent ? '地点' : '新地点',
-                          counterText: '',
-                        ),
-                      ),
-                      _minutes('时长', _duration),
-                    ],
-                    TextFormField(
-                      controller: _people,
-                      decoration: const InputDecoration(
-                        labelText: '参与人',
-                        hintText: '多人用顿号分隔',
-                      ),
-                    ),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: 12,
-                      children: [
-                        Expanded(
-                          child: _choice(
-                            '重要程度',
-                            TaskPriority.values,
-                            _priority,
-                            (v) => v.label,
-                            (v) => _priority = v,
-                          ),
-                        ),
-                        Expanded(
-                          child: _choice(
-                            '有效状态',
-                            EventValidity.values,
-                            _validity,
-                            (v) => v.label,
-                            (v) => _validity = v,
+                        SelectableText(widget.event?.evidence ?? _text.text),
+                      ] else ...[
+                        TextFormField(
+                          controller: _text,
+                          maxLines: 3,
+                          minLines: 2,
+                          maxLength: 4000,
+                          decoration: const InputDecoration(
+                            labelText: '原文（选填）',
+                            hintText: '明天下午的会议提前到上午十点。',
+                            counterText: '',
                           ),
                         ),
                       ],
-                    ),
-                    Text(
-                      '事件在本机最多保留 7 天。保存后可查看关联或加入行程，已有日程保持原样。',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
+                      if (!editing &&
+                          (widget.sharedText == null || _model != null))
+                        Wrap(
+                          alignment: WrapAlignment.end,
+                          spacing: 8,
+                          children: [
+                            if (_model != null)
+                              TextButton.icon(
+                                onPressed: () => _analyze(attach: true),
+                                icon: const Icon(Icons.attach_file, size: 18),
+                                label: const Text('附带行程'),
+                              ),
+                            FilledButton.tonalIcon(
+                              onPressed: _analyzing ? null : _analyze,
+                              icon: const Icon(
+                                Icons.auto_fix_high_outlined,
+                                size: 18,
+                              ),
+                              label: Text(
+                                _analyzing
+                                    ? '正在解析…'
+                                    : widget.sharedText == null
+                                    ? '从原文填入下方字段'
+                                    : '重新解析',
+                              ),
+                            ),
+                          ],
+                        ),
+                      if (_sending) const LinearProgressIndicator(),
+                      if (_batch) ...[
+                        Text('识别到 ${_drafts.length} 项，点选核对，勾选保存'),
+                        _selection(),
+                        Text(
+                          '第 ${_index + 1} 项 · ${_draft.evidence}',
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                      ],
+                      if (_draft.event.aiReview) Text(_draft.event.reviewNote),
+                      Column(
+                        key: ObjectKey(_draft),
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: 12,
+                        children: [
+                          TextFormField(
+                            initialValue: _draft.title,
+                            onChanged: (value) =>
+                                setState(() => _draft.title = value),
+                            maxLength: 48,
+                            decoration: const InputDecoration(
+                              labelText: '事件名称',
+                              counterText: '',
+                            ),
+                            validator: (value) =>
+                                value == null || value.trim().isEmpty
+                                ? '请填写事件名称'
+                                : null,
+                          ),
+                          _choice(
+                            '事件类型',
+                            EventKind.values,
+                            _draft.kind,
+                            (v) => v.label,
+                            (v) => _draft.kind = v,
+                          ),
+                          if (_draft.kind != EventKind.newEvent) ...[
+                            _when(true),
+                            TextFormField(
+                              key: const ValueKey('oldLocation'),
+                              initialValue: _draft.oldLocation,
+                              onChanged: (value) => _draft.oldLocation = value,
+                              maxLength: 64,
+                              decoration: const InputDecoration(
+                                labelText: '原地点',
+                                counterText: '',
+                              ),
+                            ),
+                          ],
+                          if (_draft.kind == EventKind.delayed)
+                            _minutes(
+                              '预计延后',
+                              _draft.delay,
+                              10080,
+                              (v) => _draft.delay = v,
+                            ),
+                          if (_draft.kind != EventKind.cancelled) ...[
+                            _when(false),
+                            TextFormField(
+                              key: const ValueKey('location'),
+                              initialValue: _draft.location,
+                              onChanged: (value) => _draft.location = value,
+                              maxLength: 64,
+                              decoration: InputDecoration(
+                                labelText: _draft.kind == EventKind.newEvent
+                                    ? '地点'
+                                    : '新地点',
+                                counterText: '',
+                              ),
+                            ),
+                            _minutes(
+                              '时长',
+                              _draft.duration,
+                              1439,
+                              (v) => _draft.duration = v,
+                            ),
+                          ],
+                          TextFormField(
+                            key: const ValueKey('people'),
+                            initialValue: _draft.people,
+                            onChanged: (value) => _draft.people = value,
+                            decoration: const InputDecoration(
+                              labelText: '参与人',
+                              hintText: '多人用顿号分隔',
+                            ),
+                          ),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: 12,
+                            children: [
+                              Expanded(
+                                child: _choice(
+                                  '重要程度',
+                                  TaskPriority.values,
+                                  _draft.priority,
+                                  (v) => v.label,
+                                  (v) => _draft.priority = v,
+                                ),
+                              ),
+                              Expanded(
+                                child: _choice(
+                                  '有效状态',
+                                  EventValidity.values,
+                                  _draft.validity,
+                                  (v) => v.label,
+                                  (v) => _draft.validity = v,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                      Text(
+                        '事件在本机最多保留 7 天。保存后可查看关联或加入行程，已有日程保持原样。',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

@@ -57,6 +57,18 @@ class ExtractedEvent {
 
   // Preserve untouched fields and evidence when editing one event in a batch.
   final Map<String, dynamic> fields;
+  bool get aiReview => fields['ai_review'] == true;
+  List<String> get candidateIds =>
+      (fields['ai_candidates'] as List?)?.whereType<String>().toList() ??
+      const [];
+  String get reviewNote => [
+    'AI 建议，请核对',
+    if (fields['ai_reason'] case final String reason) reason,
+    if (fields['condition'] case final String condition) '条件 · $condition',
+    if (fields['time_range'] case final String range) '时间范围 · $range',
+    if (candidateIds.isNotEmpty)
+      'AI 提供了 ${candidateIds.length} 项候选行程，关联以你的选择为准。',
+  ].join('\n');
   String? get stableId => fields['stable_id'] as String?;
   String? get taskDay => fields['task_day'] as String?;
   int get revision => fields['revision'] as int? ?? 0;

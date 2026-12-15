@@ -147,7 +147,7 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | `ItineraryPage` | [itinerary_page.dart:20](lib/features/itinerary/itinerary_page.dart#L20) | App 首页 | 三 tab 主框架、日期切换、时间轴、关系列表、通知同步与自动复核调度、冲突入口 | `itineraryProvider(day)`、`notificationAssociationsProvider`、`NotificationInbox.changes` |
 | `_schedule` 日程视图 | `itinerary_page.dart:371` | tab 0 | 顶部摘要卡、冲突卡、已应用方案卡、示例“模拟晚到”、时间轴（`_TimelineRow` + `_TrackPainter`） | `PlanController.planner.analyze` |
-| `_relationships` 关系视图 | `itinerary_page.dart:483` | tab 1 | 列出含前置关系的行程及转场分钟；点按进入编辑 | `SavedPlan.tasks` |
+| `RelationshipView` 关系视图 | [relationship_view.dart](lib/features/itinerary/relationship_view.dart) | tab 1 | 切换前置图、列表、人物、地点与冲突，定位行程并编辑，查看关联事件 | `SavedPlan.tasks`、`ItineraryGraph` |
 | `_empty` 空态 | `itinerary_page.dart:522` | 无行程 | 引导「创建看展示例」 | `PlanController.addExample` |
 | `TaskEditor` | [task_editor.dart:29](lib/features/itinerary/task_editor.dart#L29) | FAB / 点行程 / 通知详情「加入行程」 | 新建、编辑、删除；日期/时间/时长/地点/参与人/时间约束/优先级/前置行程/转场；`TaskDraft` 支持从通知预填 | `itineraryProvider(day)`、`PlanController` |
 | `ImageScheduleReviewDialog` | [image_schedule_review_dialog.dart:14](lib/features/image_schedule/image_schedule_review_dialog.dart#L14) | 图片 OCR + AI 完成后 | 展示识别摘要、逐项勾选、展开 OCR 原文；返回选中的事件 | `ExtractedEvent` |
@@ -189,7 +189,11 @@ flowchart TD
 | `ReplanOption` | `title, description, tasks` | 一套完整替代日程 |
 | `Planner` | `example()`、`summaryTitle()`、`analyze()`、`options()`、`_replanCost()` | 纯函数式领域算法，无 IO |
 
-`Planner.example()` 固定三件事：`demo-meeting` 14:00 与朋友集合、`demo-exhibition` 14:30 展馆入场 120 分钟、`demo-return` 17:00 乘车返程，前置关系与 10/20 分钟转场固定。
+`Planner.example()` 包含三件事。14:00 集合，14:30 进入展馆参观 120 分钟，17:00 乘车返程。两段转场分别为 10 分钟和 20 分钟。
+
+**单日关系图** 由 [ItineraryGraph](lib/features/itinerary/itinerary_graph.dart) 从已保存的行程生成。按连通分量和最长前置路径分层，保留独立行程。边的余量等于后项原定开始时间减去前项最早完成时间和转场时间。人物和地点索引忽略大小写、首尾及重复空白，仅用于分组和核对。
+
+[GraphCanvas](lib/features/itinerary/graph_canvas.dart) 在可缩放画布中绘制节点、方向和时间余量。点选后分别遍历所有上游和下游，跨层边从外侧绕行。[关系编辑与试算](lib/features/itinerary/relationship_dialogs.dart) 将后继设为不可选，保存时 `PlanController.updateDependencies` 在串行写入中核对计划快照，再由 `Planner.analyze` 校验所有依赖。试算比较变动前后的最早开始时刻，并检查推迟的行程是否与其他安排重叠。图谱和试算不另存副本。
 
 ### 4.2 持久化模型（`plan_controller.dart`）
 
@@ -227,7 +231,9 @@ flowchart TD
 | `PendingAddition` | `key,id,day,title,start,currentStart,duration,location,source,kind` | 待复核项（`added` / `repeat`） |
 | `ImportDecision` | `keep/remove/updateTime/addCopy` | 复核弹窗决策 |
 
-**稳定 id**：`notificationTaskId(notice, event)` = `notice-` + SHA-256(`[notice.key, kind, title, date, time, reference, evidence]`)（[notification_event.dart:11](lib/features/notifications/notification_event.dart#L11)）。通知详情“加入行程”与自动导入共用该 id，保证同一条事件只加入一次。
+**稳定 id** 由 [notificationTaskId](lib/features/notifications/notification_event.dart#L11) 生成。默认值为 `notice-` 加上 `[notice.key, kind, title, date, time, reference, evidence]` 的 SHA-256 摘要。手动输入和分享文本拆成多项时，每一项的哈希输入末尾还会追加原文中的序号 `source_index`，使相同的两段文字也能分别核对。编辑时沿用原有的 `stable_id`。通知详情和自动导入共用同一套标识。
+
+**文本解析** 在手动填入或首次打开分享文本时直接调用已配置模型，默认传入空的行程列表。用户点「附带行程」时才打开 `EventContextDialog`。`EventUnderstanding` 为所选日程分配临时编号，通过 `ripple/event-analysis` 的 `analyze` 方法调用 `NotificationExtractor.analyzeText`。此路径复用模型配置、HTTPS 客户端和事件校验，独立于系统通知授权及自动重试队列。原生层不记录此请求的内容。Dart 端验证原文依据，按本次映射解析 `candidate_refs`。未知编号、错误日期或伪造原文会使整批结果退回现有表单。经用户保存后，`ai_candidates` 只为本地匹配提供候选，`ScheduleMatcher` 对 `ai_review` 事件关闭自动关联。相对延误使用用户选中的行程时间计算。
 
 ### 4.4 图片域（`features/image_schedule`）
 
@@ -582,7 +588,7 @@ Dart 侧封装位置：`NotificationInbox`、`NotificationModel`、`Notification
 ## 13. 一页速记
 
 - **入口**：`lib/main.dart` → `ItineraryPage`。
-- **三个 tab**：日程（时间轴）/ 关系（前置依赖）/ 设置（仅 Android）。
+- **三个 tab** 分别为日程、关系图谱和设置。设置仅在 Android 上显示。
 - **两个域**：`features/itinerary`（本地日程与重规划算法）、`features/notifications`（AI 事件、匹配、影响、导入）、`features/image_schedule`（图片 OCR + AI + 确认导入）。
 - **原生四件套**：监听（`RippleNotificationListener`）→ 收件箱（Kotlin `NotificationInbox`）→ 提取（`NotificationExtractor`）→ 配置/日志（`ModelSettings`/`NotificationSources`/`DiagnosticLog`）；图片另加 `ImageSchedule`（OCR + 提取 + 分享/选图）。
 - **数据流**：通知 JSON 落盘 → 模型 JSON → Dart `AndroidNotice.analysis` → 匹配/导入/影响 → `SavedPlan` → 确认后写回。

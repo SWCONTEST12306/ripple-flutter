@@ -129,7 +129,7 @@ internal data class NotificationEntry(
         data.getInt("utcOffsetMinutes"),
     )
 
-    val sensitive: Boolean get() = verificationCode.containsMatchIn("$title $text")
+    val sensitive: Boolean get() = sensitiveText("$title $text")
 
     fun toMap() = mapOf(
         "key" to key,
@@ -141,8 +141,9 @@ internal data class NotificationEntry(
         "utcOffsetMinutes" to utcOffsetMinutes,
     )
 
-    private companion object {
-        val verificationCode = Regex("验证码|校验码|动态密码|一次性密码|verification code|one[- ]time (?:code|password)|\\bOTP\\b", RegexOption.IGNORE_CASE)
+    companion object {
+        fun sensitiveText(text: String) = verificationCode.containsMatchIn(text)
+        private val verificationCode = Regex("验证码|校验码|动态密码|一次性密码|verification code|one[- ]time (?:code|password)|\\bOTP\\b", RegexOption.IGNORE_CASE)
     }
 }
 

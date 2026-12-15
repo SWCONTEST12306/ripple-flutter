@@ -85,6 +85,7 @@ class ScheduleMatcher {
         _normalize(notice.title.trim()),
     }..removeWhere((person) => person.length < 2);
     final ownId = notificationTaskId(notice, event);
+    final suggestions = event.candidateIds.toSet();
     final ranked = <({ScheduleCandidate candidate, int score, bool strong})>[];
 
     for (final task in plan.tasks) {
@@ -119,7 +120,9 @@ class ScheduleMatcher {
                   (alias) => subjects.any((subject) => subject.contains(alias)),
                 ),
           );
-      if (!(numberMatch ||
+      final suggested = suggestions.contains(task.id);
+      if (!(suggested ||
+          numberMatch ||
           personMatch ||
           titleMatch ||
           placeMatch ||
@@ -129,6 +132,7 @@ class ScheduleMatcher {
       }
 
       final evidence = [
+        if (suggested) 'AI 建议，需核对',
         if (numberMatch) '行程编号一致',
         if (personMatch) '人物一致',
         if (titleMatch) '活动名称一致',
@@ -138,6 +142,7 @@ class ScheduleMatcher {
         if (period != null) '同一时段',
       ];
       final score =
+          (suggested ? 3 : 0) +
           (numberMatch ? 12 : 0) +
           (personMatch ? 5 : 0) +
           (titleMatch ? 5 : 0) +
@@ -175,7 +180,7 @@ class ScheduleMatcher {
         (ranked.length == 1 || first.score - ranked[1].score >= 3);
     return ScheduleMatch([
       for (final row in ranked) row.candidate,
-    ], automatic: clear ? first.candidate : null);
+    ], automatic: clear && !event.aiReview ? first.candidate : null);
   }
 
   static String _originalEvidence(ExtractedEvent event) =>
@@ -189,6 +194,7 @@ class ScheduleMatcher {
   static const _generic = {'迟到', '晚到', '延误', '改期', '变更', '行程调整', '取消', '行程取消'};
 
   static const _activities = [
+    ['会议', '开会', '例会', '组会', '周会', '评审会', '那个会'],
     ['看展', '观展', '展览', '入场'],
     ['集合', '会合', '碰面', '见面'],
     ['评审', '审核', '审查'],

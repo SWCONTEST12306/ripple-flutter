@@ -18,6 +18,8 @@ String notificationTaskId(AndroidNotice notice, ExtractedEvent event) {
     event.time,
     event.reference,
     event.evidence,
+    // Two identical clauses within a local message can be edited separately.
+    if (event.fields['source_index'] case final int index) index,
   ]);
   return 'notice-${sha256.convert(utf8.encode(key))}';
 }

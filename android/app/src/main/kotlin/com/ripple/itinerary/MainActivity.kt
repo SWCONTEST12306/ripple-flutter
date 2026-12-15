@@ -11,6 +11,7 @@ import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 
 class MainActivity : FlutterFragmentActivity() {
     private var inboxChannel: MethodChannel? = null
@@ -20,6 +21,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var logChannel: MethodChannel? = null
     private var debugChannel: MethodChannel? = null
     private var textChannel: MethodChannel? = null
+    private var analysisChannel: MethodChannel? = null
     private val pendingTexts = ArrayDeque<String>()
     private var imageChannel: MethodChannel? = null
     private var imageShares: EventChannel? = null
@@ -62,7 +64,7 @@ class MainActivity : FlutterFragmentActivity() {
             setIntent(Intent(this, MainActivity::class.java))
             if (!text.isNullOrEmpty()) {
                 if (text.length > 4000 || pendingTexts.size >= 8) {
-                    android.widget.Toast.makeText(this, "请每次分享一条不超过 4000 字的事件。", android.widget.Toast.LENGTH_LONG).show()
+                    android.widget.Toast.makeText(this, "请每次分享不超过 4000 字的文本。", android.widget.Toast.LENGTH_LONG).show()
                     return
                 }
                 pendingTexts.addLast(text)
@@ -81,6 +83,16 @@ class MainActivity : FlutterFragmentActivity() {
         )
 
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        analysisChannel = MethodChannel(
+            messenger, "ripple/event-analysis", StandardMethodCodec.INSTANCE,
+            messenger.makeBackgroundTaskQueue(),
+        ).apply {
+            setMethodCallHandler { call, result ->
+                if (call.method == "analyze") {
+                    NotificationExtractor.analyzeText(applicationContext, call, result)
+                } else result.notImplemented()
+            }
+        }
         modelChannel = ModelSettings.register(applicationContext, messenger)
         sourcesChannel = NotificationSources.register(applicationContext, messenger)
         logChannel = DiagnosticLog.register(applicationContext, messenger)
@@ -174,6 +186,8 @@ class MainActivity : FlutterFragmentActivity() {
         stopShareObserving()
         textChannel?.setMethodCallHandler(null)
         textChannel = null
+        analysisChannel?.setMethodCallHandler(null)
+        analysisChannel = null
         inboxChannel?.setMethodCallHandler(null)
         inboxEvents?.setStreamHandler(null)
         modelChannel?.setMethodCallHandler(null)

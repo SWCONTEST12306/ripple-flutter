@@ -17,6 +17,7 @@ import '../settings/settings_page.dart';
 import 'day_picker.dart';
 import 'itinerary.dart';
 import 'plan_controller.dart';
+import 'relationship_view.dart';
 import 'review_page.dart';
 import 'task_editor.dart';
 
@@ -748,41 +749,28 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
   }
 
   Widget _relationships(SavedPlan plan, double sideInset) {
-    final theme = Theme.of(context);
-    final tasksById = {for (final task in plan.tasks) task.id: task};
-    final linked = plan.tasks.where((task) => task.after.isNotEmpty).toList()
-      ..sort((a, b) => a.start.compareTo(b.start));
-    return ListView(
-      key: const PageStorageKey('itinerary-relationships'),
-      padding: EdgeInsets.fromLTRB(sideInset, 16, sideInset, 16),
-      children: [
-        Semantics(
-          header: true,
-          child: Text('行程关系', style: theme.textTheme.titleLarge),
-        ),
-        const SizedBox(height: 12),
-        if (linked.isEmpty)
-          const ListTile(
-            leading: Icon(Icons.account_tree_outlined),
-            title: Text('暂无前置关系'),
-            subtitle: Text('编辑行程时，可以选择需要先完成的行程。'),
-          ),
-        for (final task in linked)
-          Card.filled(
-            child: ListTile(
-              title: Text('${clockTime(task.start)}　${task.title}'),
-              subtitle: Text(
-                '在 ${task.after.map((id) {
-                  final previous = tasksById[id]!;
-                  return '${clockTime(previous.start)} ${previous.title}';
-                }).join('、')} 之后开始'
-                '${task.transfer > 0 ? '\n预留 ${task.transfer} 分钟转场' : ''}',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: _working ? null : () => _edit(task),
-            ),
-          ),
-      ],
+    if (plan.tasks.isEmpty) return _empty(sideInset);
+    final day = _day;
+    return RelationshipView(
+      key: ValueKey(_day),
+      day: _day,
+      plan: plan,
+      onEdit: _edit,
+      onAdd: () => _edit(),
+      onEvents: _notificationsAvailable
+          ? (task) {
+              Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => NotificationInboxPage(
+                    relatedTask: (day: day, taskId: task.id),
+                    onViewPlan: _viewPlan,
+                  ),
+                ),
+              );
+            }
+          : null,
+      onReview: (analysis) => _review(plan, analysis),
+      onChanged: () => unawaited(_syncNotifications()),
     );
   }
 
@@ -806,11 +794,19 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
                 Text('这一天还没有安排', style: theme.textTheme.titleLarge),
                 const SizedBox(height: 8),
                 Text(
-                  '点右下角添加行程，或先试试看展示例。',
+                  _destinationIndex == 1
+                      ? '添加行程，或用看展示例体验前置关系和延误试算。'
+                      : '点右下角添加行程，或先试试看展示例。',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodyMedium,
                 ),
                 const SizedBox(height: 16),
+                if (_destinationIndex == 1)
+                  FilledButton.icon(
+                    onPressed: _working ? null : () => _edit(),
+                    icon: const Icon(Icons.add),
+                    label: const Text('添加行程'),
+                  ),
                 OutlinedButton(
                   onPressed: _working
                       ? null

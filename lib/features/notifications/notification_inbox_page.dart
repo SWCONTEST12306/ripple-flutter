@@ -23,11 +23,13 @@ class NotificationInboxPage extends ConsumerStatefulWidget {
     required this.onViewPlan,
     this.associationsFirst = false,
     this.initialKey,
+    this.relatedTask,
   });
 
   final ValueChanged<DateTime> onViewPlan;
   final bool associationsFirst;
   final String? initialKey;
+  final ScheduleLink? relatedTask;
 
   @override
   ConsumerState<NotificationInboxPage> createState() =>
@@ -126,7 +128,9 @@ class _NotificationInboxPageState extends ConsumerState<NotificationInboxPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('最近通知与事件')),
+    appBar: AppBar(
+      title: Text(widget.relatedTask == null ? '最近通知与事件' : '关联事件'),
+    ),
     body: SafeArea(
       child: Center(
         child: ConstrainedBox(
@@ -148,7 +152,9 @@ class _NotificationInboxPageState extends ConsumerState<NotificationInboxPage> {
     if (inbox == null) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (!inbox.authorized && inbox.entries.isEmpty) {
+    if (widget.relatedTask == null &&
+        !inbox.authorized &&
+        inbox.entries.isEmpty) {
       return _empty(
         '开启系统通知读取权限后，可以查看最近的通知。',
         action: FilledButton(
@@ -167,7 +173,28 @@ class _NotificationInboxPageState extends ConsumerState<NotificationInboxPage> {
     };
     bool needsAttention(AndroidNotice notice) =>
         statuses[notice.key]!.any((link) => link.needsAttention);
-    final entries = widget.associationsFirst
+    final related = widget.relatedTask;
+    final entries = related != null
+        ? inbox.entries.where((notice) {
+            if (!inbox.authorized && !notice.local) return false;
+            return notice.analysis?.events.any((event) {
+                  final id = notificationTaskId(notice, event);
+                  if (id == related.taskId) return true;
+                  final link = links[id];
+                  if (link == null) return false;
+                  final target = link.target;
+                  return target != null
+                      ? target.day == related.day &&
+                            target.task.id == related.taskId
+                      : link.candidates.any(
+                          (item) =>
+                              item.day == related.day &&
+                              item.task.id == related.taskId,
+                        );
+                }) ??
+                false;
+          }).toList()
+        : widget.associationsFirst
         ? [
             ...inbox.entries.where(needsAttention),
             ...inbox.entries.where((notice) => !needsAttention(notice)),
@@ -181,6 +208,13 @@ class _NotificationInboxPageState extends ConsumerState<NotificationInboxPage> {
         itemCount: entries.isEmpty ? 1 : entries.length,
         itemBuilder: (context, index) {
           if (entries.isEmpty) {
+            if (related != null) {
+              return const ListTile(
+                leading: Icon(Icons.history_outlined),
+                title: Text('最近 7 天没有找到关联事件'),
+                subtitle: Text('这里会显示原始消息、关联的变动和待核对的候选事件。'),
+              );
+            }
             return const ListTile(
               leading: Icon(Icons.notifications_none),
               title: Text('还没有读取到通知'),
@@ -320,7 +354,9 @@ class _NotificationDetailState extends State<_NotificationDetail> {
             notice: notice,
             previous: event,
             text: notice.text,
-            fields: {...event.fields, 'task_day': planDayKey(saved)},
+            events: [
+              {...event.fields, 'task_day': planDayKey(saved)},
+            ],
           );
         } catch (_) {
           if (mounted) {
@@ -792,6 +828,7 @@ class _EventCard extends StatelessWidget {
               const Text('时间待确认'),
             if (event.delayMinutes case final minutes?)
               Text('预计延后　$minutes 分钟'),
+            if (event.aiReview) Text(event.reviewNote),
             if (event.validity == EventValidity.pending &&
                 event.kind != EventKind.newEvent)
               const Text('变动待确认'),

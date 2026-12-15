@@ -121,7 +121,7 @@ class _NotificationModelPageState extends State<NotificationModelPage> {
                       padding: const EdgeInsets.all(16),
                       children: [
                         const Text(
-                          '新通知会立即发送到模型服务解析；图片识别也使用这里的配置。'
+                          '已授权应用的新通知和图片识别使用此模型。点「从原文填入下方字段」或分享文本给涟漪时，会直接发送原文和接收时间。仅勾选的行程会一并发送。'
                           'API 密钥加密保存在本机。',
                         ),
                         const SizedBox(height: 20),

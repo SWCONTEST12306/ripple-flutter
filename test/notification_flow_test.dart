@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:ripple_app/features/itinerary/itinerary.dart';
 import 'package:ripple_app/features/itinerary/plan_controller.dart';
 import 'package:ripple_app/features/notifications/event_text.dart';
+import 'package:ripple_app/features/notifications/event_understanding.dart';
 import 'package:ripple_app/features/notifications/notification_analysis.dart';
 import 'package:ripple_app/features/notifications/notification_association.dart';
 import 'package:ripple_app/features/notifications/notification_event.dart';
@@ -16,6 +18,327 @@ import 'package:ripple_app/features/notifications/notification_inbox.dart';
 import 'package:ripple_app/main.dart';
 
 void main() {
+  testWidgets(
+    'the graph shows source and linked changes for just the selected task',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final day = planDay(DateTime.now());
+      final source = {..._notice(), 'local': true, 'automatic': false};
+      final notice = AndroidNotice.fromMap(source);
+      final id = notificationTaskId(notice, notice.analysis!.events.single);
+      final repo = _MemoryPlans()
+        ..days[day] = SavedPlan([
+          ItineraryTask(
+            id: id,
+            title: '项目评审',
+            start: 930,
+            duration: 45,
+            location: '会议室 A',
+            timing: Timing.flexible,
+          ),
+        ]);
+      final changed = {
+        ...source,
+        'key': 'delay:1',
+        'title': '评审改期通知',
+        'analysis': jsonEncode({
+          'summary': '评审改期',
+          'events': [
+            {
+              'kind': 'changed',
+              'title': '项目评审',
+              'original_date': planDayKey(day),
+              'evidence': '项目评审',
+              'time': '16:00',
+            },
+          ],
+        }),
+      };
+      final other = {...source, 'key': 'unrelated', 'title': '无关的取件通知'};
+      _mockChannels(
+        tester.binding.defaultBinaryMessenger,
+        model: () => null,
+        onModelSave: (_) {},
+        sources: () => {'authorized': false, 'master': false},
+        onSourcesSave: (_) {},
+        inbox: () => {
+          'authorized': false,
+          'entries': [source, changed, other],
+        },
+      );
+      await tester.pumpWidget(_app(repo, _MemoryImportStore()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('关系'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('查看关联事件'));
+      await tester.pumpAndSettle();
+      expect(find.text('项目评审安排'), findsOneWidget);
+      expect(find.text('评审改期通知'), findsOneWidget);
+      expect(find.text('无关的取件通知'), findsNothing);
+    },
+  );
+
+  for (final useLocal in [false, true]) {
+    testWidgets('shared text analyzes once on open, local override=$useLocal', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const share = MethodChannel('ripple/event-text');
+      const analysis = MethodChannel('ripple/event-analysis');
+      const text = '明天九点开会';
+      var available = true;
+      var calls = 0;
+      final reply = Completer<String>();
+      messenger.setMockMethodCallHandler(share, (call) async {
+        if (!available) return null;
+        available = false;
+        return text;
+      });
+      messenger.setMockMethodCallHandler(analysis, (call) async {
+        calls++;
+        expect(call.method, 'analyze');
+        expect(call.arguments['text'], text);
+        expect(call.arguments['schedule'], '[]');
+        return reply.future;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(share, null);
+        messenger.setMockMethodCallHandler(analysis, null);
+      });
+      _mockChannels(
+        messenger,
+        model: () => {'url': 'https://example.org', 'model': 'test'},
+        onModelSave: (_) {},
+        sources: () => {'authorized': false, 'master': false},
+        onSourcesSave: (_) {},
+        inbox: () => {'authorized': false, 'entries': []},
+      );
+      final repo = _MemoryPlans();
+      await tester.pumpWidget(_app(repo, _MemoryImportStore()));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(calls, 1);
+      expect(find.text('AI 理解'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      if (useLocal) {
+        await tester.tap(find.text('用本地结果'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextFormField).first, '已手动修改');
+      }
+      reply.complete(
+        jsonEncode({
+          'events': [
+            {'title': '会议安排', 'kind': 'new', 'time': '09:00', 'evidence': text},
+          ],
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(useLocal ? '已手动修改' : '会议安排'), findsOneWidget);
+      expect(find.text('保存事件'), findsOneWidget);
+      expect(calls, 1);
+      expect(repo.days, isEmpty);
+    });
+  }
+
+  test(
+    'AI only accepts grounded events and request-scoped candidate references',
+    () {
+      final day = DateTime(2026, 12, 16);
+      final task = const Planner().example().first;
+      final request = EventUnderstanding(day, [task]);
+      const text = '明天那个会推迟半小时';
+      final data = <String, dynamic>{
+        'title': '会议',
+        'kind': 'delayed',
+        'delay_minutes': 30,
+        'evidence': text,
+        'candidate_refs': ['s1'],
+        'time': '05:00',
+        'original_time': '04:30',
+        'stable_id': 'forged',
+        'validity': 'valid',
+        'confidence': 0.5,
+      };
+      ExtractedEvent parse(Map<String, dynamic> change) => request
+          .decode(
+            jsonEncode({
+              'events': [
+                {...data, ...change},
+              ],
+            }),
+            text,
+          )
+          .single;
+      final event = parse({});
+      expect(event.candidateIds, [task.id]);
+      expect(event.originalDate, '2026-12-16');
+      expect(event.originalTime, isNull);
+      expect(event.time, isNull);
+      expect(event.stableId, isNull);
+      expect(event.validity, EventValidity.pending);
+      expect(EventText.suggest(text, day)['delay_minutes'], 30);
+      for (final patch in [
+        {
+          'candidate_refs': ['s2'],
+        },
+        {'original_date': '2026-12-17'},
+        {'time': '24:35'},
+        {'delay_minutes': -1},
+        {'evidence': '明天要开会'},
+        {'condition': '若下雨'},
+        {'kind': 'new'},
+      ]) {
+        expect(() => parse(patch), throwsFormatException);
+      }
+    },
+  );
+
+  test('AI keeps time ranges and conditional cancellations pending', () {
+    const text = '明天下午三四点取快递，如果下雨就取消打球';
+    final items = EventUnderstanding(DateTime(2026, 12, 16), []).decode(
+      jsonEncode({
+        'events': [
+          {
+            'title': '取快递',
+            'kind': 'new',
+            'time': '15:00',
+            'time_range': '下午三四点',
+            'evidence': '明天下午三四点取快递',
+          },
+          {
+            'title': '打球',
+            'kind': 'cancelled',
+            'condition': '如果下雨',
+            'evidence': '如果下雨就取消打球',
+          },
+        ],
+      }),
+      text,
+    );
+    expect(items.first.time, isNull);
+    expect(items.first.reviewNote, contains('下午三四点'));
+    expect(items.last.reviewNote, contains('如果下雨'));
+    expect(items.every((e) => e.validity == EventValidity.pending), isTrue);
+  });
+
+  testWidgets(
+    'manual fill calls the model directly and only attaches selected tasks',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const channel = MethodChannel('ripple/event-analysis');
+      const text = '明天那个会推迟半小时';
+      final now = DateTime.now();
+      final day = DateTime(now.year, now.month, now.day + 1);
+      final repo = _MemoryPlans();
+      final original = SavedPlan([
+        for (final (i, title) in ['产品晨会', '项目评审会', '私人预约'].indexed)
+          ItineraryTask(
+            id: 'private-id-$i',
+            title: title,
+            start: 9 * 60 + i * 180,
+            duration: 30,
+            location: '会议室A',
+            timing: Timing.flexible,
+          ),
+      ]);
+      repo.days[day] = original;
+      final entries = <Map<String, Object?>>[];
+      final links = _MemoryLinkStore();
+      _mockChannels(
+        messenger,
+        model: () => {'url': 'https://example.org', 'model': 'test'},
+        onModelSave: (_) {},
+        sources: () => {'authorized': false, 'master': false},
+        onSourcesSave: (_) {},
+        inbox: () => {'authorized': false, 'entries': entries},
+        saveEvent: (data) {
+          entries.add({
+            ..._notice(),
+            'text': text,
+            'local': true,
+            'title': '',
+            'key': 'input:ai',
+            'analysis': data['analysis'],
+          });
+          return 'input:ai';
+        },
+      );
+      var calls = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls++;
+        final args = call.arguments as Map;
+        expect(args['text'], text);
+        expect(args.toString(), isNot(contains('私人预约')));
+        expect(args.toString(), isNot(contains('private-id')));
+        expect(args.containsKey('credential'), isFalse);
+        final schedule = jsonDecode(args['schedule'] as String) as List;
+        if (calls == 1) {
+          expect(schedule, isEmpty);
+          throw PlatformException(code: 'network', message: '离线。');
+        }
+        expect(schedule.map((s) => s['title']), ['产品晨会', '项目评审会']);
+        return jsonEncode({
+          'summary': '会议延后',
+          'events': [
+            {
+              'kind': 'delayed',
+              'title': '会议',
+              'evidence': text,
+              'delay_minutes': 30,
+              'candidate_refs': ['s1', 's2'],
+              'reason': '两场会议都符合',
+            },
+          ],
+        });
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(_app(repo, _MemoryImportStore(), links));
+      await tester.pumpAndSettle();
+      Future<void> tap(Finder f) async {
+        await tester.ensureVisible(f);
+        await tester.pumpAndSettle();
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.byTooltip('添加行程'));
+      await tap(find.text('录入事件'));
+      await tester.enterText(find.byType(TextFormField).first, text);
+      expect(find.text('AI 理解'), findsNothing);
+      await tap(find.text('附带行程'));
+      await tap(find.text('取消'));
+      expect(calls, 0);
+      await tap(find.text('从原文填入下方字段'));
+      expect(calls, 1);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.textContaining('离线。'), findsOneWidget);
+      expect(find.text('30'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tap(find.text('附带行程'));
+      await tap(find.textContaining('产品晨会'));
+      await tap(find.textContaining('项目评审会'));
+      await tap(find.text('附带 2 项并解析'));
+      expect(find.textContaining('两场会议都符合'), findsOneWidget);
+      expect(entries, isEmpty);
+      await tap(find.text('保存事件'));
+      expect(links.links, isEmpty);
+      await tap(find.text('选择关联行程'));
+      await tap(find.text('项目评审会'));
+      expect(links.links.values.single?.taskId, 'private-id-1');
+      expect(find.text('已关联：项目评审会'), findsOneWidget);
+      expect(find.textContaining('12:30'), findsWidgets);
+      expect(repo.days[day], same(original));
+      expect(calls, 2);
+    },
+  );
+
   test(
     'labeled times and uncertain notifications are handled conservatively',
     () {
@@ -279,6 +602,105 @@ void main() {
     await tester.pumpAndSettle();
     expect(repository.days, isEmpty);
   });
+
+  for (final shared in [false, true]) {
+    testWidgets('batch review preserves edits and evidence (shared=$shared)', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const channel = MethodChannel('ripple/event-text');
+      const text = '明天下午两点在会议室A开会，四点取快递；晚上七点跑步';
+      var available = shared;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (!available) return null;
+        available = false;
+        return text;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final entries = <Map<String, Object?>>[];
+      var writes = 0;
+      _mockChannels(
+        messenger,
+        model: () => null,
+        onModelSave: (_) {},
+        sources: () => {'authorized': false, 'master': false},
+        onSourcesSave: (_) {},
+        inbox: () => {'authorized': false, 'entries': entries},
+        saveEvent: (data) {
+          writes++;
+          if (entries.isEmpty) {
+            expect(data['shared'], shared);
+            expect(data['text'], text);
+            entries.add({
+              ..._notice(),
+              'key': 'input:batch',
+              'local': true,
+              'text': text,
+              'title': '',
+              'source': shared ? '分享文本' : '手动输入',
+            });
+          } else {
+            expect(data['previous'], entries.single['analysis']);
+          }
+          entries.single['analysis'] = data['analysis'];
+          return 'input:batch';
+        },
+      );
+      final repository = _MemoryPlans();
+      await tester.pumpWidget(_app(repository, _MemoryImportStore()));
+      await tester.pumpAndSettle();
+      Future<void> tap(Finder f) async {
+        await tester.ensureVisible(f);
+        await tester.pumpAndSettle();
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+
+      if (!shared) {
+        await tap(find.byTooltip('添加行程'));
+        await tap(find.text('录入事件'));
+        await tester.enterText(find.byType(TextFormField).first, text);
+        await tap(find.text('从原文填入下方字段'));
+      }
+      expect(find.text('保存 3 项'), findsOneWidget);
+      await tap(find.byType(Checkbox).last);
+      await tap(find.text('2. 取快递'));
+      expect(find.text('16:00'), findsOneWidget);
+      final title = find.byType(TextFormField).at(shared ? 0 : 1);
+      await tester.enterText(title, '');
+      await tap(find.text('1. 开会'));
+      await tap(find.text('保存 2 项'));
+      expect(find.text('请填写事件名称'), findsOneWidget);
+      expect(writes, 0);
+      await tester.enterText(title, '去驿站取件');
+      await tap(find.text('1. 开会'));
+      expect(find.text('会议室A'), findsOneWidget);
+      await tap(find.text('保存 2 项'));
+      expect(writes, 1);
+      final notice = AndroidNotice.fromMap(entries.single);
+      final events = notice.analysis!.events;
+      expect(events.map((e) => e.title), ['开会', '去驿站取件']);
+      expect(events.map((e) => e.time), ['14:00', '16:00']);
+      expect(events.map((e) => e.evidence), ['明天下午两点在会议室A开会', '四点取快递']);
+      expect(events.first.location, '会议室A');
+      expect(events.last.location, isNull);
+      expect(events.first.date, events.last.date);
+      expect(find.text('加入行程'), findsNWidgets(2));
+      await tap(find.text('核对事件').last);
+      await tester.enterText(find.byType(TextFormField).first, '取件');
+      await tap(find.text('保存事件'));
+      final saved = AndroidNotice.fromMap(entries.single);
+      expect(saved.analysis!.events.first.fields, events.first.fields);
+      expect(saved.analysis!.events.last.title, '取件');
+      expect(
+        notificationTaskId(saved, saved.analysis!.events.last),
+        notificationTaskId(notice, events.last),
+      );
+      expect(repository.days, isEmpty);
+    });
+  }
 
   testWidgets('the settings page stores the model and the readable apps', (
     tester,

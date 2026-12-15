@@ -8,6 +8,7 @@ import '../notifications/notification_event.dart';
 import '../notifications/notification_inbox.dart';
 import 'day_picker.dart';
 import 'itinerary.dart';
+import 'itinerary_graph.dart';
 import 'plan_controller.dart';
 
 class TaskDraft {
@@ -259,8 +260,12 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
   Widget build(BuildContext context) {
     final day = _day;
     final plan = day == null ? null : ref.watch(itineraryProvider(day));
-    final otherTasks = (plan?.asData?.value.tasks ?? const <ItineraryTask>[])
-        .where((task) => task.id != widget.task?.id);
+    final tasks = plan?.asData?.value.tasks ?? const <ItineraryTask>[];
+    final otherTasks = tasks.where((task) => task.id != widget.task?.id);
+    final blocked =
+        widget.task == null || !tasks.any((t) => t.id == widget.task!.id)
+        ? const <String>{}
+        : ItineraryGraph(tasks).reachable(widget.task!.id);
     final draft = widget.draft;
     final start = _start;
     return Scaffold(
@@ -398,9 +403,13 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
                           dense: true,
                           contentPadding: EdgeInsets.zero,
                           title: Text(task.title),
-                          subtitle: Text(clockTime(task.start)),
+                          subtitle: Text(
+                            blocked.contains(task.id)
+                                ? '后续行程，不能设为前置'
+                                : clockTime(task.start),
+                          ),
                           value: _after.contains(task.id),
-                          onChanged: _saving
+                          onChanged: _saving || blocked.contains(task.id)
                               ? null
                               : (selected) => setState(() {
                                   if (selected == true) {
