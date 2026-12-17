@@ -258,15 +258,23 @@ class _Node extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Text(
-                      span,
-                      style: theme.textTheme.labelMedium!.copyWith(
-                        color: hint,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                    Expanded(
+                      flex: 2,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          span,
+                          maxLines: 1,
+                          style: theme.textTheme.labelMedium!.copyWith(
+                            color: hint,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
                       ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 4),
                     Icon(
                       conflict
                           ? Icons.warning_amber_rounded
@@ -280,13 +288,16 @@ class _Node extends StatelessWidget {
                       color: hint,
                     ),
                     const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        conflict ? '冲突' : task.timing.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall!.copyWith(
-                          color: hint,
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          conflict ? '冲突' : task.timing.label,
+                          maxLines: 1,
+                          style: theme.textTheme.labelSmall!.copyWith(
+                            color: hint,
+                          ),
                         ),
                       ),
                     ),

@@ -1,4 +1,9 @@
 import 'dart:convert';
+import 'dart:math' show min, max;
+
+part 'ripple_forecast.dart';
+part 'ripple_scenarios.dart';
+part 'day_optimizer.dart';
 
 const minutesPerDay = 24 * 60;
 
@@ -128,7 +133,36 @@ class TaskConflict {
 }
 
 class PlanAnalysis {
-  const PlanAnalysis(this.conflicts, this.earliestStarts);
+  const PlanAnalysis._(
+    this.conflicts,
+    this.earliestStarts,
+    this.latestStarts,
+    this.limits,
+    this._ancestors,
+  );
+
+  /// Latest starts respecting dependencies, reservations, fixed times and midnight.
+  final Map<String, int> latestStarts;
+
+  /// The tightest deadline, or null for the end of the day.
+  final Map<String, ItineraryTask?> limits;
+  final Map<String, Set<String>> _ancestors;
+
+  /// Only an identical conflict on unchanged tasks can be carried forward.
+  List<TaskConflict> changedConflicts(PlanAnalysis original) {
+    String signature(TaskConflict issue) => jsonEncode([
+      issue.issue.name,
+      issue.earliest,
+      issue.task.toJson(),
+      issue.predecessor?.toJson(),
+    ]);
+    final existing = original.conflicts.map(signature).toSet();
+    return conflicts
+        .where((issue) => !existing.contains(signature(issue)))
+        .toList();
+  }
+
+  int slack(String id) => latestStarts[id]! - earliestStarts[id]!;
   final List<TaskConflict> conflicts;
   final Map<String, int> earliestStarts;
 }
@@ -255,7 +289,48 @@ class Planner {
     for (final task in tasks) {
       calculate(task);
     }
-    final ordered = [...tasks]..sort((a, b) => a.start.compareTo(b.start));
+    // calculate inserts parents before children, even for unordered input.
+    final latest = <String, int>{};
+    final limits = <String, ItineraryTask?>{};
+    for (final id in earliest.keys.toList().reversed) {
+      final task = byId[id]!;
+      final dayEnd = minutesPerDay - max<int>(1, task.duration);
+      if (dayEnd < (latest[id] ?? minutesPerDay)) {
+        latest[id] = dayEnd;
+        limits[id] = null;
+      }
+      if (task.timing != Timing.flexible && task.start <= latest[id]!) {
+        latest[id] = task.start;
+        limits[id] = task;
+      }
+      for (final parent in task.after) {
+        final bound = latest[id]! - task.transfer - byId[parent]!.duration;
+        if (bound < (latest[parent] ?? minutesPerDay)) {
+          latest[parent] = bound;
+          limits[parent] = limits[id];
+        }
+      }
+    }
+    conflicts.addAll(_overlaps(tasks, ancestors));
+    return PlanAnalysis._(
+      List.unmodifiable(conflicts),
+      Map.unmodifiable(earliest),
+      Map.unmodifiable(latest),
+      Map.unmodifiable(limits),
+      ancestors,
+    );
+  }
+
+  static Iterable<TaskConflict> _overlaps(
+    List<ItineraryTask> tasks,
+    Map<String, Set<String>> ancestors,
+  ) sync* {
+    final ordered = [...tasks]
+      ..sort(
+        (a, b) => a.start == b.start
+            ? a.id.compareTo(b.id)
+            : a.start.compareTo(b.start),
+      );
     for (var index = 0; index < ordered.length; index++) {
       final current = ordered[index];
       final occupiedUntil =
@@ -268,35 +343,62 @@ class Planner {
             ancestors[current.id]!.contains(next.id)) {
           continue;
         }
-        conflicts.add(
-          TaskConflict(
-            next,
-            occupiedUntil,
-            TaskIssue.overlap,
-            predecessor: current,
-          ),
+        yield TaskConflict(
+          next,
+          occupiedUntil,
+          TaskIssue.overlap,
+          predecessor: current,
         );
       }
     }
-    return PlanAnalysis(
-      List.unmodifiable(conflicts),
-      Map.unmodifiable(earliest),
+  }
+
+  /// Compare candidates with the saved day, before changing the source.
+  ({PlanAnalysis analysis, List<ReplanOption> options}) replanChange(
+    List<ItineraryTask> saved,
+    String id,
+    int start, {
+    bool lockAnchor = false,
+  }) {
+    final proposed = [
+      for (final item in saved)
+        item.id == id ? item.reschedule(start: start) : item,
+    ];
+    final analysis = analyze(proposed);
+    return (
+      analysis: analysis,
+      options: options(
+        proposed,
+        analysis,
+        anchorId: id,
+        lockAnchor: lockAnchor,
+        original: saved,
+      ),
     );
   }
 
   List<ReplanOption> options(
     List<ItineraryTask> tasks,
     PlanAnalysis analysis, {
+    List<ItineraryTask>? original,
     String? anchorId,
     bool lockAnchor = false,
   }) {
     if (analysis.conflicts.isEmpty && anchorId == null) return const [];
     final byId = {for (final task in tasks) task.id: task};
+    final baseline = original == null ? null : analyze(original);
+    final costBasis = original == null
+        ? byId
+        : {for (final task in original) task.id: task};
     final anchor = byId[anchorId];
     if (anchorId != null && anchor?.timing != Timing.flexible) return const [];
     final meeting = byId[demoMeeting];
     final exhibition = byId[demoExhibition];
     final options = <String, ReplanOption>{};
+
+    // An unrelated pre-existing conflict must never trigger a move.
+    List<TaskConflict> pending(PlanAnalysis plan) =>
+        baseline == null ? plan.conflicts : plan.changedConflicts(baseline);
 
     List<ItineraryTask>? settle(List<ItineraryTask> revised) {
       final PlanAnalysis preview;
@@ -305,10 +407,13 @@ class Planner {
       } on FormatException {
         return null;
       }
+      final blocked = {
+        for (final issue in pending(preview))
+          if (issue.issue == TaskIssue.dependency) issue.task.id,
+      };
       final settled = [
         for (final task in revised)
-          if (task.timing == Timing.flexible &&
-              task.start < preview.earliestStarts[task.id]!)
+          if (task.timing == Timing.flexible && blocked.contains(task.id))
             task.reschedule(start: preview.earliestStarts[task.id]!)
           else
             task,
@@ -327,7 +432,12 @@ class Planner {
     }
 
     void offer(String title, String description, List<ItineraryTask>? settled) {
-      if (settled == null || analyze(settled).conflicts.isNotEmpty) return;
+      if (settled == null) return;
+      final result = analyze(settled);
+      if (pending(result).isNotEmpty) return;
+      if (result.conflicts.isNotEmpty) {
+        description += ' 保留原有的 ${result.conflicts.length} 处无关冲突。';
+      }
       final key = jsonEncode([for (final task in settled) task.toJson()]);
       options.putIfAbsent(
         key,
@@ -335,7 +445,7 @@ class Planner {
       );
     }
 
-    final hasExhibitionConflict = analysis.conflicts.any(
+    final hasExhibitionConflict = pending(analysis).any(
       (item) =>
           item.task.id == demoExhibition && item.predecessor?.id == demoMeeting,
     );
@@ -398,15 +508,18 @@ class Planner {
       if (!visited.add(key)) continue;
       final revised = settle(requested);
       if (revised == null) continue;
-      final conflicts = analyze(revised).conflicts;
+      final settledAnalysis = analyze(revised);
+      final conflicts = pending(settledAnalysis);
       if (conflicts.isEmpty) {
         final changed = revised.where(
           (task) => task.start != byId[task.id]!.start,
         );
         final first = changed.firstOrNull;
-        final title = index == 0
-            ? (first == null ? '按通知时间调整' : '顺延可调整的行程')
-            : '调整「${first!.title}」至 ${clockTime(first.start)}';
+        final title = first == null
+            ? '按变更时间调整'
+            : index == 0
+            ? '顺延可调整的行程'
+            : '调整「${first.title}」至 ${clockTime(first.start)}';
         offer(title, '保留固定时间和预约，按前置关系安排可调整的行程。', revised);
         continue;
       }
@@ -426,7 +539,7 @@ class Planner {
           other.start + (other.duration == 0 ? 1 : other.duration),
         ]) {
           if (start < 0 ||
-              start >= minutesPerDay ||
+              start > settledAnalysis.latestStarts[task.id]! ||
               (anchor?.id == task.id && start < anchor!.start)) {
             continue;
           }
@@ -441,12 +554,10 @@ class Planner {
     final ranked =
         [
           for (final option in options.values)
-            (option: option, cost: _replanCost(byId, option.tasks)),
+            (option: option, cost: _replanCost(costBasis, option.tasks)),
         ]..sort((a, b) {
-          for (final priority in TaskPriority.values) {
-            final change = a.cost[priority.index].compareTo(
-              b.cost[priority.index],
-            );
+          for (var i = 0; i < a.cost.length; i++) {
+            final change = a.cost[i].compareTo(b.cost[i]);
             if (change != 0) return change;
           }
           return a.option.title.compareTo(b.option.title);
@@ -458,18 +569,25 @@ class Planner {
     Map<String, ItineraryTask> original,
     List<ItineraryTask> revised,
   ) {
-    final cost = List.filled(TaskPriority.values.length, 0);
+    // Break ties by priority after minimizing disruption to the day.
+    final cost = List.filled(3 + TaskPriority.values.length, 0);
     for (final task in revised) {
       final before = original[task.id]!;
       final sameDependencies =
           task.after.length == before.after.length &&
           task.after.every(before.after.contains);
-      cost[before.priority.index] +=
-          (task.start - before.start).abs() +
-          (task.duration - before.duration).abs() +
-          (task.transfer - before.transfer).abs() +
-          (task.location == before.location ? 0 : 15) +
-          (sameDependencies ? 0 : 15);
+      final offset = (task.start - before.start).abs();
+      final edits = [
+        task.duration != before.duration,
+        task.transfer != before.transfer,
+        task.location != before.location,
+        !sameDependencies,
+      ].where((changed) => changed).length;
+      if (offset == 0 && edits == 0) continue;
+      cost[0]++;
+      cost[1] += offset;
+      cost[2] += edits;
+      cost[3 + before.priority.index] += offset + edits;
     }
     return cost;
   }

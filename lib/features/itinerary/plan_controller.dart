@@ -206,7 +206,10 @@ class PlanController extends AsyncNotifier<SavedPlan> {
         })) {
       throw const FormatException('方案必须保留原行程和固定时间。');
     }
-    if (planner.analyze(option.tasks).conflicts.isNotEmpty) {
+    if (planner
+        .analyze(option.tasks)
+        .changedConflicts(planner.analyze(current.tasks))
+        .isNotEmpty) {
       throw const FormatException('方案还有时间冲突，请重新检查。');
     }
     return current.withTasks(

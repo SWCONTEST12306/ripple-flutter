@@ -168,6 +168,113 @@ void main() {
     return repo;
   }
 
+  test(
+    'confirmation preserves an unrelated conflict but rejects a new one',
+    () async {
+      final tasks = [task('原甲', 400), task('原乙', 405), task('出发', 500)];
+      final repo = _Store(tasks);
+      final container = ProviderContainer(
+        overrides: [planRepositoryProvider.overrideWithValue(repo)],
+      );
+      addTearDown(container.dispose);
+      final provider = itineraryProvider(DateTime(2026, 12, 17));
+      final current = await container.read(provider.future);
+      final ctrl = container.read(provider.notifier);
+      final invalid = ReplanOption('bad', '', [
+        ...tasks.take(2),
+        tasks.last.reschedule(start: 407),
+      ]);
+      await expectLater(
+        ctrl.applyOption(invalid, current),
+        throwsFormatException,
+      );
+      expect(repo.writes, 0);
+      final only = const Planner()
+          .replanChange(tasks, '出发', 530)
+          .options
+          .single;
+      await ctrl.applyOption(only, current);
+      expect(repo.writes, 1);
+      expect(repo.plan.tasks.last.start, 530);
+      expect(repo.plan.tasks.first, same(tasks.first));
+    },
+  );
+
+  testWidgets(
+    'two delay sources can be configured, optimized and explicitly confirmed',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 740));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final repo = await showGraph(tester, [task('开会', 500), task('购物', 650)]);
+      Future<void> press(String label) async {
+        final target = find.text(label).last;
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await press('延误试算');
+      await press('多项延误与概率试算');
+      expect(find.textContaining('计算 2 种情况'), findsOneWidget);
+      await press('添加延误');
+      await press('10:50　购物');
+      expect(find.textContaining('计算 4 种情况'), findsOneWidget);
+      await tester.drag(find.byType(ListView).last, const Offset(0, -580));
+      await tester.pumpAndSettle();
+      final review = find.text('按全部延误重规划');
+      await tester.ensureVisible(review);
+      await tester.pumpAndSettle();
+      await tester.tap(review);
+      for (var i = 0; i < 40 && find.text('已证明全日最优').evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.text('已证明全日最优'), findsOneWidget);
+      await press('全日最优方案');
+      expect(repo.writes, 0);
+      await press('确认并更新行程');
+      expect(repo.writes, 1);
+      expect(repo.plan.tasks.map((t) => t.start), [540, 670]);
+    },
+  );
+
+  testWidgets('forecast can open a plan comparison without writing the day', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repo = await showGraph(tester, const Planner().example());
+    await tester.tap(find.text('与朋友集合'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('依赖余量 20 分钟'), findsOneWidget);
+    await tester.tap(find.text('延误试算'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('本段吸收 20 分钟延误'), findsOneWidget);
+    final compare = find.text('对比重规划方案');
+    await tester.ensureVisible(compare);
+    await tester.pumpAndSettle();
+    await tester.tap(compare);
+    await tester.pumpAndSettle();
+    expect(find.text('改到 15:00 入场'), findsOneWidget);
+    await tester.tap(find.text('全日优化'));
+    final impossible = find.textContaining('全日无解');
+    for (var i = 0; i < 40 && impossible.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(impossible, findsOneWidget);
+    expect(find.text('改到 15:00 入场'), findsOneWidget);
+    expect(repo.writes, 0);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(repo.writes, 0);
+  });
+
   testWidgets(
     'mobile selection, what-if and dependency edit survive reloading',
     (tester) async {

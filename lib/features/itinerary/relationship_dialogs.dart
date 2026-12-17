@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'itinerary.dart';
 import 'itinerary_graph.dart';
+import 'scenario_page.dart';
 
 class DependencyDialog extends StatefulWidget {
   const DependencyDialog({
@@ -187,7 +188,15 @@ class _DelayPreviewState extends State<DelayPreview> {
             ),
             Text('$changed 项后续行程推迟', style: theme.textTheme.titleMedium),
             const SizedBox(height: 6),
-            for (final row in preview.changes)
+            Text(
+              preview.changes.first.marginLabel,
+              style: TextStyle(
+                color: preview.changes.first.slack < 0
+                    ? theme.colorScheme.error
+                    : theme.colorScheme.primary,
+              ),
+            ),
+            for (final row in preview.trace)
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(
@@ -207,6 +216,12 @@ class _DelayPreviewState extends State<DelayPreview> {
                       '最早 ${clockTime(row.before)}，不变'
                     else
                       '${clockTime(row.before)} → ${clockTime(row.after)}，推迟 ${row.after - row.before} 分钟',
+                    if (row.absorbedMinutes > 0)
+                      '本段吸收 ${row.absorbedMinutes} 分钟延误',
+                    if (row.cause != null &&
+                        row.task.timing == Timing.flexible &&
+                        row.limit != null)
+                      row.marginLabel,
                     if (row.task.timing != Timing.flexible &&
                         row.after > row.task.start)
                       '可能错过${row.task.timing.label}',
@@ -218,10 +233,39 @@ class _DelayPreviewState extends State<DelayPreview> {
               ),
             for (final issue in preview.overlaps)
               Text(
-                '${issue.task.title}${issue.summary}',
+                issue.overlapLabel,
                 style: TextStyle(color: theme.colorScheme.error),
               ),
             const SizedBox(height: 12),
+            if (widget.task.timing == Timing.flexible &&
+                _delay > 0 &&
+                widget.task.start + _delay < minutesPerDay)
+              FilledButton.icon(
+                onPressed: () => Navigator.pop(context, {
+                  widget.task.id: widget.task.start + _delay,
+                }),
+                icon: const Icon(Icons.alt_route),
+                label: const Text('对比重规划方案'),
+              ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.hub_outlined),
+              label: const Text('多项延误与概率试算'),
+              onPressed: () async {
+                final starts = await Navigator.of(context)
+                    .push<Map<String, int>>(
+                      MaterialPageRoute(
+                        builder: (_) => ScenarioPage(
+                          graph: widget.graph,
+                          initial: widget.task.id,
+                          minutes: _delay,
+                        ),
+                      ),
+                    );
+                if (starts != null && context.mounted) {
+                  Navigator.pop(context, starts);
+                }
+              },
+            ),
             FilledButton.tonal(
               onPressed: () => Navigator.pop(context),
               child: const Text('返回图谱'),

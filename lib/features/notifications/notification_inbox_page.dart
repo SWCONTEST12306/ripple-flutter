@@ -578,16 +578,10 @@ class _NotificationDetailState extends State<_NotificationDetail> {
         plan.tasks,
       ).replanningStart;
       if (start == null) throw const FormatException('请核对最新行程时间。');
-      final proposed = [
-        for (final item in plan.tasks)
-          item.id == task.id ? item.reschedule(start: start) : item,
-      ];
-      const planner = PlanController.planner;
-      final analysis = planner.analyze(proposed);
-      final options = planner.options(
-        proposed,
-        analysis,
-        anchorId: task.id,
+      final (:analysis, :options) = PlanController.planner.replanChange(
+        plan.tasks,
+        task.id,
+        start,
         lockAnchor: event.kind == EventKind.changed && event.time != null,
       );
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -598,6 +592,11 @@ class _NotificationDetailState extends State<_NotificationDetail> {
             plan: plan,
             analysis: analysis,
             options: options,
+            minimumStarts: {task.id: start},
+            locked: {
+              if (event.kind == EventKind.changed && event.time != null)
+                task.id,
+            },
             noticeId: id,
           ),
         ),
@@ -750,6 +749,12 @@ class _ImpactPreview extends StatelessWidget {
                     ].join(' · '),
                   ),
                   if (_reason(step) case final reason?) Text(reason),
+                  if (step.ripple case final row?) ...[
+                    if (row.absorbedMinutes > 0 && !row.absorbed)
+                      Text('本段吸收 ${row.absorbedMinutes} 分钟延误'),
+                    if (row.limit != null && row.cause == null && row.delta > 0)
+                      Text(row.marginLabel),
+                  ],
                   if (_timeRisk(step) case final risk?)
                     Text(
                       risk,

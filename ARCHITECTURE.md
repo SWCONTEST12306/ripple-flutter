@@ -183,9 +183,9 @@ flowchart TD
 | --- | --- | --- |
 | `ItineraryTask` | `id,title,start,duration,location,timing,priority,people,transfer,after`；`end`、`reschedule()`、`toJson/fromJson` | `start` 为当天 0 点起的分钟数；`after` 是前置行程 id；`transfer` 为前置结束后转场分钟 |
 | `Timing` | `flexible(可调整) / reservation(预约时段) / fixed(固定时间)` | 重规划时只移动 flexible；fixed 的开始/时长必须保持 |
-| `TaskPriority` | `high/normal/low` | 方案成本按优先级分桶排序；旧数据默认 normal |
+| `TaskPriority` | `high/normal/low` | 方案成本同分时按优先级分桶比较；旧数据默认 normal |
 | `TaskConflict` | `task, earliest, issue, predecessor`；`summary` | `TaskIssue.dependency/overlap/beyondDay`，summary 是中文解释文案 |
-| `PlanAnalysis` | `conflicts, earliestStarts` | `earliestStarts` 为每项行程按依赖计算的最早开始 |
+| `PlanAnalysis` | `conflicts, earliestStarts, latestStarts, limits` | `earliestStarts` 为每项行程按依赖计算的最早开始 |
 | `ReplanOption` | `title, description, tasks` | 一套完整替代日程 |
 | `Planner` | `example()`、`summaryTitle()`、`analyze()`、`options()`、`_replanCost()` | 纯函数式领域算法，无 IO |
 
@@ -343,31 +343,47 @@ sequenceDiagram
 
 **日期推断**（`ScheduleMatcher.dayOf`）：优先 `original_date`；无相对词且为取消类时用 `date`；否则用通知本地接收日 + “昨天/今天/明天/后天”偏移。注意：**改期类若模型没给 original_date，会落在接收日**。
 
-**影响传播**（[notification_impact.dart:41](lib/features/notifications/notification_impact.dart#L41)）：以关联任务为源，构造前置关系子图；把源任务改到“新时间（或原时间+delay）”后重新 `analyze`，比较变更前后每项后继的 `earliestStarts`：
+**涟漪传播**　[图谱试算](lib/features/itinerary/itinerary_graph.dart) 和 [通知预览](lib/features/notifications/notification_impact.dart) 共用 [RippleForecast.compute](lib/features/itinerary/ripple_forecast.dart)。
 
-- 变了 → 记 `ImpactStep`，标注真正的阻塞前置（依赖冲突的 predecessor）；
-- 没变但仍等于计划开始 → 记为 `absorbed`（缓冲吸收），找出“最晚就绪”的前置说明原因；
-- 提醒：取消、跨日、改地点、固定/预约时间被通知改动、新出现的直接重叠/跨天；
-- `replanningStart` 仅在“源任务 flexible + 不跨日 + 不改地点 + 新时间合法”时给出。
+1. Planner.analyze 按前置关系计算每项最早开始时刻，多个前置取最晚就绪时刻。逆序计算最晚开始时间，取当日结束、固定或预约时刻、各后继最晚开始减去转场和当前时长中的最小值。limits 记录限制来自哪项行程，空值表示当日边界。
+2. 试算沿源任务及其后继重新计算最早时刻。每步的 delta 是相对变动前最早时刻的变化，slack 是原最晚时刻减去试算时刻。trace 展示源头、时间改变的行程和缓冲吸收点。预约和固定时间被突破时保留预计到达时间，供用户判断风险。
+3. 对变动前后两组预计时段分别检查独立行程的重叠，按无序 ID 对保留新增或重叠分钟数增加的冲突。共同参与人和地点提供核对线索。affectedIds 包含源头、时间改变的行程及受波及的重叠双方。
+4. 取消和未明确时间的跨日变动沿后继列出待核对项。通知仅对时间明确、同日、地点不变的可调整行程开放重规划。
 
 ### 5.3 重规划与写回
 
-`ReviewPage` 展示 `PlanAnalysis.conflicts` 和 `Planner.options()` 结果；用户选择方案后 `PlanController.applyOption` 做四重校验后才落盘：
+图谱试算和通知详情通过 Planner.replanChange 传入原日程和变更时间。延误把新时间作为下界，明确改期锁定新时间。日程页的全日冲突处理仍由 Planner.options 负责。
 
-1. `noticeId` 非空时，该通知 id 未应用过（`appliedNotices` 去重）；
-2. 当前磁盘计划与打开方案页时的 `reviewedPlan` 完全一致（JSON 相等），否则提示“行程已更新，请重新查看方案”；
-3. 方案必须保留全部原任务、不改变 timing、fixed 任务的开始/时长不变；
-4. 方案重新 `analyze` 后必须无冲突。
+- 局部搜索对照原计划，只处理新增或变化的冲突。settle 顺延受阻的可调整行程，遇到独立重叠时尝试移到对方之前或之后，按反向时限剪枝，再检查调整造成的新冲突。广度优先搜索最多检查 64 个队列位置。
+- 看展示例另有两种演示方案，分别为改到 15:00 入场和看完再会合。其余预约保留原时间。
+- 按改动行程数、开始时间绝对偏移总和、额外操作数依次升序排列。时长、转场、地点、前置关系各算一次额外操作。同分再按高、普通、低优先级比较改动量，最多显示三项。
+- ReviewPage 确认前只预览。PlanController.applyOption 依次核对通知去重、磁盘快照、任务集合与固定时段，再重新计算冲突。只有类型、预计时间和关联行程内容均未变的原有冲突可以保留。
+- [传播测试](test/ripple_forecast_test.dart) 包含随机依赖图对照、分支汇聚、硬时限、跨日边界、二次冲突和局部重规划。图谱交互及写回保护见 [图谱测试](test/itinerary_graph_test.dart)。
 
-从通知详情进入重规划时（`_reviewReplanning`），会先用 `notificationImpact().replanningStart` 生成一个“把源任务改到通知时间”的临时计划，再基于它 `analyze` 并 `options(anchorId: 源任务, lockAnchor: 改期且有明确新时间)`；但 `ReviewPage` 仍传入**原始** `plan` 作为快照，应用时由 `applyOption` 保证不变式。
+#### 5.3.1 第二版传播与全日求解
 
-方案生成（`Planner.options`）：
+**多源合并**　[RippleForecast.simultaneous](lib/features/itinerary/ripple_forecast.dart) 对所有源共用一次变更前的日程，按依赖顺序取新开始下界和所有前置就绪时刻的最大值。一个源也是另一源的后继时，两个下界取最大值。
 
-- 允许 `anchorId`/`lockAnchor`（通知改期时锁定源任务，只调整其它 flexible 任务）；
-- 演示场景两条专用方案（改到 15:00 入场 / 保留预约、看完再会合）只在“集合与入场存在依赖冲突”时出现；
-- 通用搜索从当前计划出发，`settle()` 把所有 flexible 任务推到最早可行（只后移不前移），校验当天边界与锚点锁定；对重叠对尝试左右移动 flexible 任务，BFS 上限 64 个状态；
-- 用 JSON 去重，拒绝仍有冲突的方案；
-- 成本按 `high/normal/low` 三个桶排序，桶内累加开始/时长/转场的绝对变化，改地点或改前置关系各加 15 分惩罚，取前 3。
+**概率模型**　[RippleScenarios](lib/features/itinerary/ripple_scenarios.dart) 枚举最多 5 个独立二元延误源的 32 种组合，跳过零概率组合。组合权重等于其中发生项概率与未发生项补概率的乘积。每个组合内只要出现新增或加重的独立重叠、固定或预约时间延误加重、跨日延误加重，就计入一次冲突概率。各行程的平均延误为所有组合的正向变化分钟数加权和。重规划采用全部延误发生的情景。
+
+**关系提醒**　对于无前置关系且原本先后安排的行程，共同参与人权重默认 0.6，同一地点默认 0.4，相加以 1 为上限。用上游延误除以原始空档分钟数（分母至少为 1），上限为 1，乘以关系权重并按场景概率求均值，最后乘 100 显示提醒分数。该分数只参与核对顺序。两个权重可在试算页调整。
+
+**全日搜索**　[DayOptimizer](lib/features/itinerary/day_optimizer.dart) 采用整数分钟上的分支定界。固定时间、预约、时长、前置、转场和当天边界保持不变。延误源有开始下界，明确改期可锁定。所有时段须通过 Planner 的全日校验。先最小化变动行程数，再最小化开始时间总绝对偏移，同分时依次减少高、普通、低优先级行程的偏移量。
+
+- 每个分支按依赖与已选择的先后顺序收紧开始时间上下界。每项取区间中离原定时刻最近的一点，得到成本下界。对端点互不相交的冲突对，可额外累加必需的最少位移和改动项数。
+- 违反先后约束时把前项可选区间切成两个互斥整数区间。独立行程重叠时分别搜索两种先后次序。这些分支覆盖所有可行安排。下界无法改进已有方案时剪枝。
+- 搜索栈清空后才能报告最优或无解。默认最多检查 20,000 个分支，时间预算 700 毫秒，在分支间检查。预算用完则返回当前可行解或未决状态。Android 使用 Flutter compute 在后台计算。全日求解与允许修改演示预约的局部候选分开展示。
+
+**验证**　[第二版测试](test/ripple_v2_test.dart) 在 120 组随机三任务问题上独立穷举每项最后 8 分钟内的开始时刻，与求解器逐组比较可行性和完整成本向量。执行 dart tool/benchmark_ripple.dart 可复现以下合成日程对照。每组含 30 个有冲突的日程，使用固定随机种子、不含演示特例。局部方案取第一版排序首项。改善指改动项数减少，或改动数相同时总偏移减少。
+
+| 每日行程 | 局部找到方案 | 全日找到方案 | 全日已证明最优 | 两者均有解且全日改善 |
+| --- | ---: | ---: | ---: | ---: |
+| 4 | 30 | 30 | 30 | 6 |
+| 8 | 21 | 30 | 30 | 14 |
+| 12 | 6 | 30 | 26 | 4 |
+| 汇总 | 57 | 90 | 86 | 24 |
+
+本次 Windows 本机运行的 12 项组，局部与全日求解耗时中位数分别约 0.75 和 4.15 毫秒。随机生成规则、设备负载和搜索预算都会影响实验结果。
 
 ### 5.4 图片识别日程（Kotlin OCR → AI → Dart 确认）
 

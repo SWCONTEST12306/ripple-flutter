@@ -363,6 +363,12 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
           plan: plan,
           analysis: analysis,
           options: PlanController.planner.options(plan.tasks, analysis),
+          // The demo delay is already in the saved plan. Do not undo it.
+          minimumStarts: {
+            for (final task in plan.tasks)
+              if (task.id == Planner.demoMeeting && task.start == 14 * 60 + 40)
+                task.id: task.start,
+          },
         ),
       ),
     );

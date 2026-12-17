@@ -3,7 +3,6 @@ import 'dart:collection';
 import 'itinerary.dart';
 
 typedef Dependency = ({String from, String to, int slack});
-typedef DelayChange = ({ItineraryTask task, int before, int after});
 
 /// Only explicit dependencies affect the planner. People and places are
 /// indices over this day's tasks, never implicit scheduling constraints.
@@ -149,44 +148,10 @@ class ItineraryGraph {
     ].join(' · ');
   }
 
-  /// A read-only what-if. Compare with the current earliest times, so an
-  /// existing conflict is not counted as a consequence of this delay.
-  ({List<DelayChange> changes, List<TaskConflict> overlaps}) delay(
-    String id,
-    int minutes,
-  ) {
-    final revised = const Planner().analyze([
-      for (final task in ordered)
-        task.id == id ? task.reschedule(start: task.start + minutes) : task,
-    ]);
-    final scope = reachable(id)..add(id);
-    final changes = <DelayChange>[
-      for (final task in rows.expand((row) => row))
-        if (scope.contains(task.id))
-          (
-            task: task,
-            before: analysis.earliestStarts[task.id]!,
-            after: revised.earliestStarts[task.id]!,
-          ),
-    ];
-    // Check the resulting time windows too. A shifted successor can run into
-    // an unrelated appointment even when the source has no overlap itself.
-    final shifted = changes
-        .where((change) => change.after > change.before)
-        .map((change) => change.task.id)
-        .toSet();
-    final projected = const Planner().analyze([
-      for (final item in ordered)
-        item.reschedule(start: revised.earliestStarts[item.id]!),
-    ]);
-    final overlaps = projected.conflicts
-        .where(
-          (issue) =>
-              issue.issue == TaskIssue.overlap &&
-              (shifted.contains(issue.task.id) ||
-                  shifted.contains(issue.predecessor?.id)),
-        )
-        .toList();
-    return (changes: changes, overlaps: overlaps);
-  }
+  RippleForecast delay(String id, int minutes) => RippleForecast.compute(
+    ordered,
+    id,
+    byId[id]!.start + minutes,
+    baseline: analysis,
+  );
 }

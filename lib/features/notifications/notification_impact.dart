@@ -10,6 +10,7 @@ class ImpactStep {
     this.earliest,
     this.predecessor,
     this.absorbed = false,
+    this.ripple,
   });
 
   final ItineraryTask task;
@@ -17,6 +18,7 @@ class ImpactStep {
   final int? earliest;
   final ItineraryTask? predecessor;
   final bool absorbed;
+  final RippleStep? ripple;
 
   int get lateMinutes => (earliest ?? task.start) - task.start;
   bool get worsens => earliest != null && earliest! > baseline;
@@ -43,7 +45,6 @@ NotificationImpact notificationImpact(
   ScheduleCandidate candidate,
   List<ItineraryTask> tasks,
 ) {
-  const planner = Planner();
   final source = candidate.task;
   if (event.aiReview &&
       event.validity == EventValidity.pending &&
@@ -124,107 +125,27 @@ NotificationImpact notificationImpact(
       newStart < minutesPerDay) {
     alerts.add('通知时间为 ${clockTime(newStart)}，请核对原${source.timing.label}。');
   }
-  final before = planner.analyze(tasks);
-  final revised = [
-    for (final task in tasks)
-      task.id == source.id ? task.reschedule(start: revisedStart) : task,
-  ];
-  final after = planner.analyze(revised);
+  final forecast = RippleForecast.compute(tasks, source.id, revisedStart);
   final steps = [
-    ImpactStep(
-      task: source,
-      baseline: before.earliestStarts[source.id]!,
-      earliest: after.earliestStarts[source.id]!,
-    ),
+    for (final row in forecast.trace)
+      ImpactStep(
+        task: row.task,
+        baseline: row.before,
+        earliest: row.after,
+        predecessor: row.cause,
+        absorbed: row.absorbed,
+        ripple: row,
+      ),
   ];
-  final queue = <ItineraryTask>[source];
-  final visited = {source.id};
-  final byId = {for (final task in tasks) task.id: task};
-  final blockers = {
-    for (final conflict in after.conflicts)
-      if (conflict.issue == TaskIssue.dependency)
-        conflict.task.id: conflict.predecessor!,
-  };
-  final earlierBlockers = {
-    for (final conflict in before.conflicts)
-      if (conflict.issue == TaskIssue.dependency)
-        conflict.task.id: conflict.predecessor!,
-  };
-
-  for (var index = 0; index < queue.length; index++) {
-    final parent = queue[index];
-    for (final child in children[parent.id] ?? <ItineraryTask>[]) {
-      if (!visited.add(child.id)) continue;
-      final prior = before.earliestStarts[child.id]!;
-      final next = after.earliestStarts[child.id]!;
-      if (next != prior) {
-        final cause = next > prior
-            ? blockers[child.id]
-            : earlierBlockers[child.id];
-        steps.add(
-          ImpactStep(
-            task: child,
-            baseline: prior,
-            earliest: next,
-            predecessor: cause ?? parent,
-          ),
-        );
-        queue.add(child);
-      } else if (next == child.start) {
-        // The other predecessors may have changed too. Use the one that
-        // leaves the least buffer after this notification.
-        ItineraryTask? cause;
-        var latestReady = -1;
-        for (final id in child.after) {
-          final previous = before.earliestStarts[id]!;
-          final projected = after.earliestStarts[id]!;
-          if (projected <= previous) continue;
-          final task = byId[id]!;
-          final ready = projected + task.duration + child.transfer;
-          if (ready > latestReady) {
-            cause = task;
-            latestReady = ready;
-          }
-        }
-        if (cause != null) {
-          steps.add(
-            ImpactStep(
-              task: child,
-              baseline: prior,
-              earliest: next,
-              predecessor: cause,
-              absorbed: true,
-            ),
-          );
-        }
-      }
-    }
-  }
-
-  // Preserve the association stage's direct overlap warnings without
-  // duplicating the dependency explanations in the forecast.
-  bool directlyRelated(TaskConflict issue) =>
-      issue.task.id == source.id || issue.predecessor?.id == source.id;
-  String overlapKey(TaskConflict issue) =>
-      ([issue.task.id, issue.predecessor!.id]..sort()).join('|');
-  final existingOverlap = before.conflicts
-      .where(
-        (issue) => issue.issue == TaskIssue.overlap && directlyRelated(issue),
-      )
-      .map(overlapKey)
-      .toSet();
-  final wasBeyondDay = before.conflicts.any(
-    (issue) => issue.issue == TaskIssue.beyondDay && issue.task.id == source.id,
-  );
-  for (final issue in after.conflicts.where(directlyRelated)) {
-    if (issue.issue == TaskIssue.overlap &&
-        !existingOverlap.contains(overlapKey(issue))) {
-      alerts.add('「${issue.task.title}」${issue.summary}');
-    } else if (issue.issue == TaskIssue.beyondDay &&
-        !wasBeyondDay &&
+  alerts.addAll(forecast.overlaps.map((issue) => issue.overlapLabel));
+  for (final row in forecast.trace) {
+    bool beyond(int t) =>
+        t >= minutesPerDay || t + row.task.duration > minutesPerDay;
+    if (!movesToAnotherDay &&
         newStart < minutesPerDay &&
-        !movesToAnotherDay) {
-      alerts.add(issue.summary);
+        beyond(row.after) &&
+        !beyond(row.before)) {
+      alerts.add('「${row.task.title}」将跨到次日。');
     }
   }
 

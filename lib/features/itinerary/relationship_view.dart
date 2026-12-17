@@ -6,6 +6,7 @@ import 'itinerary.dart';
 import 'itinerary_graph.dart';
 import 'plan_controller.dart';
 import 'relationship_dialogs.dart';
+import 'review_page.dart';
 
 enum _Layer { flow, people, places, conflicts }
 
@@ -81,13 +82,52 @@ class _RelationshipViewState extends ConsumerState<RelationshipView> {
     }
   }
 
-  void _preview(ItineraryTask task) => showModalBottomSheet<void>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
-    useSafeArea: true,
-    builder: (_) => DelayPreview(graph: _graph, task: task),
-  );
+  Future<void> _preview(ItineraryTask task) async {
+    final snapshot = widget.plan;
+    final starts = await showModalBottomSheet<Map<String, int>>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => DelayPreview(graph: _graph, task: task),
+    );
+    if (!mounted || starts == null) return;
+    if (widget.plan != snapshot) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('行程已更新，请重新试算。')));
+      return;
+    }
+    const planner = PlanController.planner;
+    final result = starts.length == 1
+        ? planner.replanChange(
+            snapshot.tasks,
+            starts.keys.single,
+            starts.values.single,
+          )
+        : (
+            analysis: planner.analyze([
+              for (final t in snapshot.tasks)
+                if (starts.containsKey(t.id))
+                  t.reschedule(start: starts[t.id])
+                else
+                  t,
+            ]),
+            options: const <ReplanOption>[],
+          );
+    final day = widget.day;
+    final applied = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => ReviewPage(
+          day: day,
+          plan: snapshot,
+          analysis: result.analysis,
+          options: result.options,
+          minimumStarts: starts,
+        ),
+      ),
+    );
+    if (mounted && applied == true) widget.onChanged();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -168,7 +208,11 @@ class _RelationshipViewState extends ConsumerState<RelationshipView> {
     final task = _selected;
     final theme = Theme.of(context);
     final earliest = _graph.analysis.earliestStarts[task.id]!;
+    final slack = _graph.analysis.slack(task.id);
     final hint = [
+      if (task.timing == Timing.flexible &&
+          _graph.analysis.limits[task.id] != null)
+        slack < 0 ? '已超时 ${-slack} 分钟' : '依赖余量 $slack 分钟',
       if (task.transfer > 0 && task.after.isNotEmpty) '转场 ${task.transfer} 分钟',
       if (earliest > task.start) '最早 ${clockTime(earliest)}',
       if (task.location.isNotEmpty) task.location,
