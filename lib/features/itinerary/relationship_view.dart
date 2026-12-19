@@ -84,21 +84,22 @@ class _RelationshipViewState extends ConsumerState<RelationshipView> {
 
   Future<void> _preview(ItineraryTask task) async {
     final snapshot = widget.plan;
-    final starts = await showModalBottomSheet<Map<String, int>>(
+    final request = await showModalBottomSheet<DelayRequest>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (_) => DelayPreview(graph: _graph, task: task),
+      builder: (_) => DelayPreview(graph: _graph, task: task, day: widget.day),
     );
-    if (!mounted || starts == null) return;
+    if (!mounted || request == null) return;
+    final (:starts, :extended) = request;
     if (widget.plan != snapshot) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('行程已更新，请重新试算。')));
       return;
     }
     const planner = PlanController.planner;
-    final result = starts.length == 1
+    final result = starts.length == 1 && extended == null
         ? planner.replanChange(
             snapshot.tasks,
             starts.keys.single,
@@ -107,7 +108,9 @@ class _RelationshipViewState extends ConsumerState<RelationshipView> {
         : (
             analysis: planner.analyze([
               for (final t in snapshot.tasks)
-                if (starts.containsKey(t.id))
+                if (extended != null && t.id == extended.id)
+                  extended
+                else if (starts.containsKey(t.id))
                   t.reschedule(start: starts[t.id])
                 else
                   t,
@@ -123,6 +126,8 @@ class _RelationshipViewState extends ConsumerState<RelationshipView> {
           analysis: result.analysis,
           options: result.options,
           minimumStarts: starts,
+          extended: extended,
+          locked: {if (extended != null) extended.id},
         ),
       ),
     );

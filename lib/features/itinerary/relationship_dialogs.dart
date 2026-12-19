@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'energy_comparison.dart';
 import 'itinerary.dart';
 import 'itinerary_graph.dart';
 import 'scenario_page.dart';
@@ -151,8 +152,16 @@ class _DependencyDialogState extends State<DependencyDialog> {
   }
 }
 
+typedef DelayRequest = ({Map<String, int> starts, ItineraryTask? extended});
+
 class DelayPreview extends StatefulWidget {
-  const DelayPreview({super.key, required this.graph, required this.task});
+  const DelayPreview({
+    super.key,
+    required this.graph,
+    required this.task,
+    required this.day,
+  });
+  final DateTime day;
   final ItineraryGraph graph;
   final ItineraryTask task;
   @override
@@ -161,10 +170,25 @@ class DelayPreview extends StatefulWidget {
 
 class _DelayPreviewState extends State<DelayPreview> {
   int _delay = 40;
+  bool _extend = false;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final preview = widget.graph.delay(widget.task.id, _delay);
+    final task = widget.task;
+    final extended = _extend
+        ? task.reschedule(duration: task.duration + _delay)
+        : null;
+    final starts = {task.id: task.start + (_extend ? 0 : _delay)};
+    final preview = extended == null
+        ? widget.graph.delay(task.id, _delay)
+        : RippleForecast.simultaneous(
+            [
+              for (final t in widget.graph.ordered)
+                t.id == task.id ? extended : t,
+            ],
+            starts,
+            baseline: widget.graph.analysis,
+          );
     final changed = preview.changes
         .skip(1)
         .where((row) => row.after > row.before)
@@ -175,9 +199,39 @@ class _DelayPreviewState extends State<DelayPreview> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('延误试算', style: theme.textTheme.titleLarge),
+            Row(
+              children: [
+                Expanded(
+                  child: Text('延误试算', style: theme.textTheme.titleLarge),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('返回图谱'),
+                ),
+              ],
+            ),
             const SizedBox(height: 8),
-            Text('假设「${widget.task.title}」比原定晚 $_delay 分钟开始。试算不会修改日程。'),
+            if (task.timing == Timing.flexible)
+              Wrap(
+                spacing: 8,
+                children: [
+                  ChoiceChip(
+                    label: const Text('晚开始'),
+                    selected: !_extend,
+                    onSelected: (_) => setState(() => _extend = false),
+                  ),
+                  ChoiceChip(
+                    label: const Text('延长时长'),
+                    selected: _extend,
+                    onSelected: (_) => setState(() => _extend = true),
+                  ),
+                ],
+              ),
+            Text(
+              _extend
+                  ? '「${task.title}」延长 $_delay 分钟，预计 ${clockTime(extended!.end)} 结束。试算不会修改日程。'
+                  : '假设「${widget.task.title}」比原定晚 $_delay 分钟开始。试算不会修改日程。',
+            ),
             Slider(
               min: 0,
               max: 180,
@@ -188,15 +242,19 @@ class _DelayPreviewState extends State<DelayPreview> {
             ),
             Text('$changed 项后续行程推迟', style: theme.textTheme.titleMedium),
             const SizedBox(height: 6),
-            Text(
-              preview.changes.first.marginLabel,
-              style: TextStyle(
-                color: preview.changes.first.slack < 0
-                    ? theme.colorScheme.error
-                    : theme.colorScheme.primary,
+            if (!_extend)
+              Text(
+                preview.changes.first.marginLabel,
+                style: TextStyle(
+                  color: preview.changes.first.slack < 0
+                      ? theme.colorScheme.error
+                      : theme.colorScheme.primary,
+                ),
               ),
-            ),
-            for (final row in preview.trace)
+            for (final row
+                in _extend
+                    ? preview.changes.where((r) => r.delta != 0)
+                    : preview.trace)
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(
@@ -236,40 +294,49 @@ class _DelayPreviewState extends State<DelayPreview> {
                 issue.overlapLabel,
                 style: TextStyle(color: theme.colorScheme.error),
               ),
-            const SizedBox(height: 12),
+            EnergyImpact(
+              day: widget.day,
+              tasks: widget.graph.ordered,
+              starts: starts,
+              durations: {if (extended != null) task.id: extended.duration},
+            ),
             if (widget.task.timing == Timing.flexible &&
                 _delay > 0 &&
-                widget.task.start + _delay < minutesPerDay)
+                (extended != null
+                    ? extended.end <= minutesPerDay
+                    : widget.task.start + _delay < minutesPerDay))
               FilledButton.icon(
-                onPressed: () => Navigator.pop(context, {
-                  widget.task.id: widget.task.start + _delay,
-                }),
+                onPressed: () => Navigator.pop<DelayRequest>(context, (
+                  starts: starts,
+                  extended: extended,
+                )),
                 icon: const Icon(Icons.alt_route),
                 label: const Text('对比重规划方案'),
               ),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.hub_outlined),
-              label: const Text('多项延误与概率试算'),
-              onPressed: () async {
-                final starts = await Navigator.of(context)
-                    .push<Map<String, int>>(
-                      MaterialPageRoute(
-                        builder: (_) => ScenarioPage(
-                          graph: widget.graph,
-                          initial: widget.task.id,
-                          minutes: _delay,
+            if (!_extend)
+              OutlinedButton.icon(
+                icon: const Icon(Icons.hub_outlined),
+                label: const Text('多项延误与概率试算'),
+                onPressed: () async {
+                  final starts = await Navigator.of(context)
+                      .push<Map<String, int>>(
+                        MaterialPageRoute(
+                          builder: (_) => ScenarioPage(
+                            day: widget.day,
+                            graph: widget.graph,
+                            initial: widget.task.id,
+                            minutes: _delay,
+                          ),
                         ),
-                      ),
-                    );
-                if (starts != null && context.mounted) {
-                  Navigator.pop(context, starts);
-                }
-              },
-            ),
-            FilledButton.tonal(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('返回图谱'),
-            ),
+                      );
+                  if (starts != null && context.mounted) {
+                    Navigator.pop<DelayRequest>(context, (
+                      starts: starts,
+                      extended: null,
+                    ));
+                  }
+                },
+              ),
           ],
         ),
       ),

@@ -1,9 +1,12 @@
 import 'dart:convert';
-import 'dart:math' show min, max;
+import 'dart:math' show min, max, exp, pow;
 
 part 'ripple_forecast.dart';
 part 'ripple_scenarios.dart';
 part 'day_optimizer.dart';
+part 'energy.dart';
+part 'energy_memory.dart';
+part 'energy_planning.dart';
 
 const minutesPerDay = 24 * 60;
 
@@ -46,6 +49,7 @@ class ItineraryTask {
     required this.location,
     required this.timing,
     this.priority = TaskPriority.normal,
+    this.energyOverride,
     Iterable<String> people = const [],
     this.transfer = 0,
     Iterable<String> after = const [],
@@ -59,6 +63,8 @@ class ItineraryTask {
   final String location;
   final Timing timing;
   final TaskPriority priority;
+  final TaskEnergy? energyOverride;
+  late final TaskEnergy energy = energyOverride ?? TaskEnergy.infer(title);
   final List<String> people;
   final int transfer;
   final List<String> after;
@@ -79,6 +85,7 @@ class ItineraryTask {
     location: location ?? this.location,
     timing: timing,
     priority: priority,
+    energyOverride: energyOverride,
     people: people,
     transfer: transfer ?? this.transfer,
     after: after ?? this.after,
@@ -92,6 +99,7 @@ class ItineraryTask {
     'location': location,
     'timing': timing.name,
     'priority': priority.name,
+    if (energyOverride != null) 'energy': energyOverride!.toJson(),
     if (people.isNotEmpty) 'people': people,
     'transfer': transfer,
     'after': after,
@@ -104,6 +112,7 @@ class ItineraryTask {
     duration: json['duration'] as int,
     location: json['location'] as String,
     timing: Timing.values.byName(json['timing'] as String),
+    energyOverride: TaskEnergy.tryParse(json['energy']),
     priority: TaskPriority.values.firstWhere(
       (priority) => priority.name == json['priority'],
       orElse: () => TaskPriority.normal,

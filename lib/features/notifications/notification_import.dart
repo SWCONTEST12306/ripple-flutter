@@ -413,6 +413,7 @@ class NotificationImporter {
           location: item.location,
           timing: Timing.flexible,
           priority: _findTask(plan, item.id)?.priority ?? TaskPriority.normal,
+          energyOverride: _findTask(plan, item.id)?.energyOverride,
           people: _findTask(plan, item.id)?.people ?? const [],
         ),
       ], appliedTitle: plan.appliedTitle),

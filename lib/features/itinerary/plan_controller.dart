@@ -129,6 +129,41 @@ class PlanController extends AsyncNotifier<SavedPlan> {
     return current.withTasks(planner.example());
   });
 
+  Future<void> addEnergyExample() => _mutate((current) {
+    if (current.tasks.isNotEmpty) throw const FormatException('请选择空白日期创建精力示例。');
+    ItineraryTask item(
+      String id,
+      String title,
+      int start,
+      int length, {
+      List<String> after = const [],
+      bool fixed = false,
+    }) => ItineraryTask(
+      id: id,
+      title: title,
+      start: start,
+      duration: length,
+      location: '',
+      after: after,
+      timing: fixed ? Timing.fixed : Timing.flexible,
+    );
+    return current.withTasks([
+      item('meal', '午餐', 750, 30, fixed: true),
+      item('team', '项目组会', 780, 60, after: ['meal']),
+      item('speech', '撰写答辩讲稿', 840, 45, after: ['team']),
+      item('slides', '整理项目截图', 960, 45, after: ['team']),
+      item('nap', '午睡', 900, 45, fixed: true),
+      item(
+        'rehearsal',
+        '团队彩排',
+        1050,
+        30,
+        after: ['speech', 'slides'],
+        fixed: true,
+      ),
+    ]);
+  });
+
   Future<void> saveTask(ItineraryTask task) => _mutate(
     (current) => current.withTasks([
       for (final item in current.tasks) item.id == task.id ? task : item,

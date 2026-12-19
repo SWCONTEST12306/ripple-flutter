@@ -15,6 +15,7 @@ import '../notifications/notification_inbox_page.dart';
 import '../notifications/notification_review_dialog.dart';
 import '../settings/settings_page.dart';
 import 'day_picker.dart';
+import 'energy_card.dart';
 import 'itinerary.dart';
 import 'plan_controller.dart';
 import 'relationship_view.dart';
@@ -354,7 +355,11 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
     );
   }
 
-  void _review(SavedPlan plan, PlanAnalysis analysis) {
+  void _review(
+    SavedPlan plan,
+    PlanAnalysis analysis, {
+    bool energyOnly = false,
+  }) {
     final day = _day;
     Navigator.of(context).push<bool>(
       MaterialPageRoute(
@@ -362,7 +367,10 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
           day: day,
           plan: plan,
           analysis: analysis,
-          options: PlanController.planner.options(plan.tasks, analysis),
+          options: energyOnly
+              ? const []
+              : PlanController.planner.options(plan.tasks, analysis),
+          energyOnly: energyOnly,
           // The demo delay is already in the saved plan. Do not undo it.
           minimumStarts: {
             for (final task in plan.tasks)
@@ -671,35 +679,64 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Card.filled(
-                child: ListTile(
-                  title: Semantics(
-                    header: true,
-                    child: Text(
-                      summaryTitle,
-                      style: theme.textTheme.titleLarge,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Semantics(
+                                header: true,
+                                child: Text(
+                                  summaryTitle,
+                                  style: theme.textTheme.titleLarge,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '${tasks.length} 项行程',
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (impacts.isNotEmpty) ...[
+                        const Divider(height: 1),
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.warning_amber_rounded,
+                              size: 19,
+                              color: theme.colorScheme.error,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '${impacts.length} 项行程有时间冲突',
+                                style: theme.textTheme.bodyMedium,
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _working
+                                  ? null
+                                  : () => _review(plan, analysis),
+                              child: const Text('查看冲突'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
                   ),
-                  subtitle: Text('${tasks.length} 项行程'),
                 ),
               ),
-              if (impacts.isNotEmpty)
-                Card.filled(
-                  child: ListTile(
-                    leading: Icon(
-                      Icons.warning_amber_rounded,
-                      color: theme.colorScheme.error,
-                    ),
-                    title: Text('${impacts.length} 项行程有时间冲突'),
-                    trailing: TextButton(
-                      onPressed: _working
-                          ? null
-                          : () => _review(plan, analysis),
-                      child: const Text('查看冲突'),
-                    ),
-                  ),
-                ),
               if (plan.appliedTitle != null)
                 Semantics(
                   liveRegion: true,
@@ -736,8 +773,17 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
             child: ListView.builder(
               key: const PageStorageKey('itinerary-timeline'),
               padding: EdgeInsets.fromLTRB(sideInset, 0, sideInset, 88),
-              itemCount: tasks.length,
-              itemBuilder: (_, index) {
+              itemCount: tasks.length + 1,
+              itemBuilder: (_, row) {
+                if (row == 0) {
+                  return EnergyCard(
+                    key: ValueKey(_day),
+                    day: _day,
+                    tasks: tasks,
+                    onPlan: () => _review(plan, analysis, energyOnly: true),
+                  );
+                }
+                final index = row - 1;
                 final task = tasks[index];
                 return _TimelineRow(
                   task: task,
@@ -784,6 +830,17 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
     final theme = Theme.of(context);
     return CustomScrollView(
       slivers: [
+        if (_destinationIndex == 0)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(sideInset, 12, sideInset, 0),
+            sliver: SliverToBoxAdapter(
+              child: EnergyCard(
+                key: ValueKey(_day),
+                day: _day,
+                tasks: const [],
+              ),
+            ),
+          ),
         SliverFillRemaining(
           hasScrollBody: false,
           child: Padding(
@@ -819,6 +876,17 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
                       : () => _change((controller) => controller.addExample()),
                   child: const Text('创建看展示例'),
                 ),
+                if (_destinationIndex == 0 &&
+                    !_day.isBefore(planDay(DateTime.now())))
+                  TextButton.icon(
+                    icon: const Icon(Icons.waves_rounded),
+                    onPressed: _working
+                        ? null
+                        : () => _change(
+                            (controller) => controller.addEnergyExample(),
+                          ),
+                    label: const Text('创建精力示例'),
+                  ),
               ],
             ),
           ),

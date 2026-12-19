@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'energy_comparison.dart';
 import 'itinerary.dart';
 import 'itinerary_graph.dart';
 
@@ -7,10 +8,12 @@ class ScenarioPage extends StatefulWidget {
   const ScenarioPage({
     super.key,
     required this.graph,
+    required this.day,
     required this.initial,
     required this.minutes,
   });
   final ItineraryGraph graph;
+  final DateTime day;
   final String initial;
   final int minutes;
   @override
@@ -18,6 +21,13 @@ class ScenarioPage extends StatefulWidget {
 }
 
 class _ScenarioPageState extends State<ScenarioPage> {
+  final _scroll = ScrollController();
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
   late final sources = <String, DelaySource>{
     widget.initial: DelaySource(widget.minutes, percent: 50),
   };
@@ -40,6 +50,11 @@ class _ScenarioPageState extends State<ScenarioPage> {
     );
     if (mounted && choice != null) {
       setState(() => sources[choice] = const DelaySource(20, percent: 50));
+      _scroll.animateTo(
+        0,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+      );
     }
   }
 
@@ -79,6 +94,7 @@ class _ScenarioPageState extends State<ScenarioPage> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 640),
             child: ListView(
+              controller: _scroll,
               padding: const EdgeInsets.fromLTRB(18, 10, 18, 24),
               children: [
                 Text(
@@ -171,6 +187,12 @@ class _ScenarioPageState extends State<ScenarioPage> {
                   ),
                 ] else
                   const Text('仅当延误涉及当天可调整的行程时，才能进入重规划。'),
+                EnergyImpact(
+                  day: widget.day,
+                  tasks: graph.ordered,
+                  starts: starts,
+                  allActive: true,
+                ),
               ],
             ),
           ),

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../itinerary/day_picker.dart';
+import '../itinerary/energy_comparison.dart';
 import '../itinerary/itinerary.dart';
 import '../itinerary/plan_controller.dart';
 import '../itinerary/review_page.dart';
@@ -546,6 +547,14 @@ class _NotificationDetailState extends State<_NotificationDetail> {
               ),
             if (association.impact.steps.isNotEmpty)
               _ImpactPreview(association.impact.steps),
+            if (association.impact.replanningStart case final start?)
+              if (ref.watch(itineraryProvider(target.day)).asData?.value
+                  case final plan?)
+                EnergyImpact(
+                  day: target.day,
+                  tasks: plan.tasks,
+                  starts: {target.task.id: start},
+                ),
           ],
         );
       },

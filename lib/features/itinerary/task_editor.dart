@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../notifications/notification_event.dart';
 import '../notifications/notification_inbox.dart';
 import 'day_picker.dart';
+import 'energy_editor.dart';
 import 'itinerary.dart';
 import 'itinerary_graph.dart';
 import 'plan_controller.dart';
@@ -68,6 +69,7 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
   late TaskPriority _priority =
       widget.task?.priority ?? widget.draft?.priority ?? TaskPriority.normal;
   late final _after = {...?widget.task?.after};
+  late TaskEnergy? _energy = widget.task?.energyOverride;
   String? _error;
   bool _saving = false;
 
@@ -192,6 +194,7 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
       location: _location.text.trim(),
       timing: _timing,
       priority: _priority,
+      energyOverride: _energy,
       people: _people.text
           .split(RegExp(r'[、,，;；\n]'))
           .map((name) => name.trim())
@@ -390,6 +393,12 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
                       onChanged: _saving
                           ? null
                           : (value) => setState(() => _priority = value!),
+                    ),
+                    EnergyEditor(
+                      title: _title,
+                      duration: _duration,
+                      initial: _energy,
+                      onChanged: (value) => _energy = value,
                     ),
                     if (otherTasks.isNotEmpty) ...[
                       const SizedBox(height: 24),
