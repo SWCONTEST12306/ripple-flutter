@@ -88,7 +88,9 @@ class MainActivity : FlutterFragmentActivity() {
             messenger.makeBackgroundTaskQueue(),
         ).apply {
             setMethodCallHandler { call, result ->
-                if (call.method == "energy") {
+                if (call.method == "planSummaries") {
+                    NotificationExtractor.summarizePlans(applicationContext, call, result)
+                } else if (call.method == "energy") {
                     NotificationExtractor.estimateEnergy(applicationContext, call, result)
                 } else if (call.method == "analyze") {
                     NotificationExtractor.analyzeText(applicationContext, call, result)

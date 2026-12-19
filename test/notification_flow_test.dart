@@ -1027,12 +1027,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('智能重规划'), findsOneWidget);
       expect(find.text('保留固定时间　乘车返程 17:00'), findsOneWidget);
-      expect(find.text('改到 15:00 入场'), findsOneWidget);
+      expect(find.text('等朋友一起，15:00 入场，看 90 分钟。'), findsOneWidget);
       final confirm = find.widgetWithText(FilledButton, '确认并更新行程');
       expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
 
-      final alternative = find.text('按原时间入场，看完展再会合');
-      await tester.drag(find.byType(ListView), const Offset(0, -460));
+      final alternative = find.text('14:30 先入场，16:30 在出口和朋友会合。');
+      await tester.ensureVisible(alternative);
       await tester.pumpAndSettle();
       await tester.tap(alternative);
       await tester.pumpAndSettle();

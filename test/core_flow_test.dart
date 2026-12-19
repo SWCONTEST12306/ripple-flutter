@@ -139,7 +139,9 @@ void main() {
     await tester.pumpAndSettle();
     final confirm = find.widgetWithText(FilledButton, '确认并更新行程');
     expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
-    await tester.tap(find.text('改到 15:00 入场'));
+    expect(find.text('要等朋友一起入场吗？'), findsOneWidget);
+    expect(find.text('综合曲线'), findsNothing);
+    await tester.tap(find.text('等朋友一起，15:00 入场，看 90 分钟。'));
     expect(repository.plan.tasks[1].start, Planner.originalEntry);
     await tester.pumpAndSettle();
     await tester.tap(confirm);

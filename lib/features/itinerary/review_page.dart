@@ -1,6 +1,8 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/foundation.dart'
+    show compute, defaultTargetPlatform, kIsWeb, TargetPlatform;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -8,17 +10,18 @@ import 'energy_comparison.dart';
 import 'energy_store.dart';
 import 'itinerary.dart';
 import 'plan_controller.dart';
+import 'plan_preview.dart';
 
-typedef _Request = ({DayOptimizer solver, EnergySearch energy});
+typedef _Request = ({DayOptimizer solver, EnergySearch? energy});
 typedef _Result = ({DaySolution time, List<ReplanOption> alternatives});
 
 _Result _solveDay(_Request request) {
   final time = request.solver.solve();
   return (
     time: time,
-    alternatives: time.option == null
+    alternatives: time.option == null || request.energy == null
         ? <ReplanOption>[]
-        : request.energy.alternatives(time.option!),
+        : request.energy!.alternatives(time.option!),
   );
 }
 
@@ -65,8 +68,52 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
   EnergyInput? _snapshot;
   final _scores = <ReplanOption, EnergyChoice>{};
   EnergyEvaluation? _baseline;
+  late bool _useEnergy = widget.energyOnly;
+  bool _rerun = false;
+  bool _summarizing = false;
+  final _summaries = <ReplanOption, String>{};
+  final _scroll = ScrollController();
 
-  Future<void> _optimize(EnergyInput input) async {
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _summarize(List<ReplanOption> options) async {
+    if (_summarizing) return;
+    final drafts = [
+      for (final o in options) planSentence(widget.plan.tasks, o),
+    ];
+    setState(() => _summarizing = true);
+    try {
+      const channel = MethodChannel('ripple/event-analysis');
+      final raw = await channel.invokeMethod<String>('planSummaries', {
+        'drafts': drafts,
+      });
+      if (!mounted) return;
+      final rows = jsonDecode(raw!)['summaries'] as List;
+      if (rows.length != options.length) throw const FormatException();
+      final checked = <ReplanOption, String>{};
+      for (var i = 0; i < rows.length; i++) {
+        final sentence = (rows[i] as String).trim();
+        if (!validPlanSentence(drafts[i], sentence)) {
+          throw const FormatException();
+        }
+        checked[options[i]] = sentence;
+      }
+      _summaries.addAll(checked);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('AI 简述暂不可用，已保留本地摘要。')));
+      }
+    } finally {
+      if (mounted) setState(() => _summarizing = false);
+    }
+  }
+
+  Future<void> _optimize(EnergyInput? input) async {
     if (_solving || _working) return;
     setState(() {
       _solving = true;
@@ -84,24 +131,30 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
           if (t.id == widget.extended?.id) widget.extended! else t,
       ];
       if (widget.energyOnly || widget.extended != null) {
+        final now = DateTime.now();
+        final from =
+            input?.from ??
+            (widget.day == planDay(now) ? now.hour * 60 + now.minute : 0);
         for (final t in rows) {
           if (t.timing != Timing.flexible || locked.contains(t.id)) continue;
-          if (t.start < input.from) {
+          if (t.start < from) {
             starts[t.id] = t.start;
             locked.add(t.id);
-          } else if ((starts[t.id] ?? 0) < input.from) {
-            starts[t.id] = input.from;
+          } else if ((starts[t.id] ?? 0) < from) {
+            starts[t.id] = from;
           }
         }
       }
       final result = await compute(_solveDay, (
         solver: DayOptimizer(rows, minimumStarts: starts, locked: locked),
-        energy: EnergySearch(
-          widget.plan.tasks,
-          input,
-          minimumStarts: starts,
-          locked: locked,
-        ),
+        energy: input == null
+            ? null
+            : EnergySearch(
+                widget.plan.tasks,
+                input,
+                minimumStarts: starts,
+                locked: locked,
+              ),
       ));
       if (mounted) {
         setState(() {
@@ -161,20 +214,27 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final loaded = ref.watch(energyInputProvider(widget.day));
-    _snapshot ??= loaded;
-    final input = _snapshot;
+    if (_useEnergy) {
+      final loaded = ref.watch(energyInputProvider(widget.day));
+      _snapshot ??= loaded;
+    }
+    final input = _useEnergy ? _snapshot : null;
+    final loading = _useEnergy && input == null;
     final auto =
         widget.energyOnly ||
         widget.extended != null ||
         widget.minimumStarts.length > 1;
-    if (auto && !_started && input != null) {
+    if ((auto || _rerun) && !_started && !loading) {
       _started = true;
+      _rerun = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _optimize(input);
       });
     }
-    final waiting = _solving || auto && _solution == null && !_solverError;
+    final waiting =
+        loading ||
+        _solving ||
+        (auto || _started) && _solution == null && !_solverError;
     final optimized = _solution?.option;
     final choices = <EnergyChoice>[];
     final options = <ReplanOption>[];
@@ -184,7 +244,11 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
         ? null
         : EnergySearch(widget.plan.tasks, input);
     if (input != null) _baseline ??= input.evaluate(widget.plan.tasks);
-    for (final option in [?optimized, ...widget.options, ..._extra]) {
+    for (final option in [
+      ?optimized,
+      ...widget.options,
+      if (_useEnergy) ..._extra,
+    ]) {
       if (canKeep && _samePlan(original, option)) continue;
       if (options.any((o) => _samePlan(o, option))) continue;
       options.add(option);
@@ -202,19 +266,23 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
         canKeep &&
         (choices.isEmpty ||
             search!.score(original).compare(choices.first, _strategy) <= 0);
-    final names = {for (final task in widget.plan.tasks) task.id: task.title};
-    final originals = {for (final task in widget.plan.tasks) task.id: task};
+    final preview = _selection ?? options.firstOrNull;
+    final askFriend = options
+        .map(entryChoice)
+        .toSet()
+        .containsAll(EntryChoice.values);
+    final disabled = waiting || _working;
+    final colors = theme.colorScheme;
     final fixed = widget.plan.tasks.where(
       (task) => task.timing == Timing.fixed,
     );
+    final showAI = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     return Scaffold(
       appBar: AppBar(
         title: const Text('智能重规划'),
         actions: [
           TextButton(
-            onPressed: waiting || _working || input == null
-                ? null
-                : () => _optimize(input),
+            onPressed: disabled ? null : () => _optimize(input),
             child: const Text('全日优化'),
           ),
         ],
@@ -224,181 +292,240 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 630),
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 25),
+              controller: _scroll,
+              padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
               children: [
-                if (widget.extended case final task?)
-                  Text(
-                    '「${task.title}」从 ${clockTime(task.start)} 开始，延长至 ${clockTime(task.end)}。确认后更新时长。',
-                  ),
-                if (waiting) ...[
-                  const LinearProgressIndicator(),
-                  const Text('正在搜索全日方案…'),
-                ] else if (_solverError)
-                  const Text('全日优化未完成，请重试。')
-                else if (_solution case final result?) ...[
-                  if (!canKeep)
-                    Text(result.summary, style: theme.textTheme.titleMedium),
-                  if (!canKeep)
-                    Text(
-                      '时间求解检查了 ${result.visited} 个分支，先减少改动项数，再减少总偏移。精力建议只比较候选方案。',
-                    ),
-                  if (widget.minimumStarts.length > 1)
-                    const Text('按所选延误同时发生计算。'),
-                  const SizedBox(height: 12),
-                ],
-                if (widget.analysis.conflicts.isNotEmpty) ...[
-                  Text('时间冲突', style: theme.textTheme.titleLarge),
-                  const SizedBox(height: 8),
-                  for (final conflict in widget.analysis.conflicts)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.schedule),
-                      iconColor: theme.colorScheme.error,
-                      title: Text(
-                        '${clockTime(conflict.task.start)}　${conflict.task.title}',
-                      ),
-                      subtitle: Text(conflict.summary),
-                    ),
-                  const Divider(height: 30),
-                ],
-                if (input?.fallback == true) const Text('作息或反馈未能读取，缺失部分采用默认值。'),
-                if (input != null && input.memory.applied.isNotEmpty)
-                  Text(
-                    '已按 ${input.memory.applied.length} 条精力习惯校准。',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                if (canKeep &&
-                    !waiting &&
-                    !_solverError &&
-                    options.isEmpty) ...[
-                  Text('建议保持原安排', style: theme.textTheme.titleLarge),
-                  Text(
-                    _baseline?.penalty == 0
-                        ? '当前没有专注缺口或连续高负荷超时。'
-                        : '在保留已开始行程、预约和前置关系的情况下，暂未找到更合适的时段。',
-                  ),
-                  TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('返回日程'),
-                  ),
-                ] else if (options.isEmpty && !waiting && !_solverError) ...[
-                  Text('需要手动调整', style: theme.textTheme.titleLarge),
-                  const SizedBox(height: 8),
-                  const Text('暂未找到符合时间约束的方案。可在日程中核对时间、时长或前置行程。'),
-                  const SizedBox(height: 16),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: Text(widget.noticeId == null ? '返回时间轴' : '返回通知详情'),
-                    ),
-                  ),
-                ] else if (options.isNotEmpty) ...[
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text('对比方案', style: theme.textTheme.titleLarge),
-                      DropdownButton<EnergyStrategy>(
-                        value: _strategy,
-                        items: [
-                          for (final s in EnergyStrategy.values)
-                            DropdownMenuItem(value: s, child: Text(s.label)),
-                        ],
-                        onChanged: waiting || _working
-                            ? null
-                            : (s) => setState(() {
-                                _strategy = s!;
-                                _selection = null;
-                              }),
-                      ),
-                    ],
-                  ),
-                  if (!auto && _solution == null && !_solving)
-                    Text(
-                      '点「全日优化」可继续查找更适合专注的时段。',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  if (input != null)
-                    Text(switch (_strategy) {
-                      EnergyStrategy.balanced => '兼顾改动成本、专注缺口和连续高负荷时长。',
-                      EnergyStrategy.stable => '先减少改动项数，再减少开始时间偏移。',
-                      EnergyStrategy.energy => '优先减少专注缺口和连续高负荷时长。',
-                    }, style: theme.textTheme.bodySmall),
-                  if (canKeep)
-                    TextButton(
-                      onPressed: _working ? null : () => Navigator.pop(context),
-                      child: Text(keep ? '推荐保持原安排' : '保持原安排'),
-                    ),
-                  const SizedBox(height: 10),
-                  if (fixed.isNotEmpty)
-                    Text(
-                      '保留固定时间　${fixed.map((task) => '${task.title} ${clockTime(task.start)}').join('、')}',
-                    ),
-                  RadioGroup<ReplanOption>(
-                    groupValue: _selection,
-                    onChanged: (option) => setState(() => _selection = option),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        for (final option in options)
-                          Card.filled(
-                            key: ObjectKey(option),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                RadioListTile<ReplanOption>(
-                                  enabled: !_working && !_solving,
-                                  value: option,
-                                  selected: option == _selection,
-                                  title: Text(option.title),
-                                  subtitle: Text(
-                                    !keep && option == options.first
-                                        ? '推荐　${option.description}'
-                                        : option.description,
-                                  ),
+                        if (!widget.energyOnly)
+                          FilterChip(
+                            showCheckmark: false,
+                            avatar: const Icon(Icons.waves_rounded, size: 17),
+                            selected: _useEnergy,
+                            label: const Text('考虑精力'),
+                            onSelected: disabled
+                                ? null
+                                : (value) => setState(() {
+                                    _useEnergy = value;
+                                    _selection = null;
+                                    _rerun = _solution != null || _solverError;
+                                    _started = false;
+                                    _extra = const [];
+                                    _solution = null;
+                                    _solverError = false;
+                                  }),
+                          ),
+                        if (_useEnergy)
+                          DropdownButton<EnergyStrategy>(
+                            value: _strategy,
+                            items: [
+                              for (final s in EnergyStrategy.values)
+                                DropdownMenuItem(
+                                  value: s,
+                                  child: Text(s.label),
                                 ),
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    20,
-                                    0,
-                                    20,
-                                    14,
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      for (final task in option.tasks)
-                                        if (!identical(
-                                          task,
-                                          originals[task.id],
-                                        ))
-                                          ..._changes(
-                                            originals[task.id]!,
-                                            task,
-                                            names,
-                                            theme.colorScheme,
-                                          ),
-                                      if (input != null)
-                                        EnergyComparison(
-                                          change: EnergyChange(
-                                            _baseline!,
-                                            _scores[option]!.evaluation,
-                                            option.tasks,
-                                          ),
-                                          from: input.from,
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
+                            ],
+                            onChanged: disabled
+                                ? null
+                                : (s) => setState(() {
+                                    _strategy = s!;
+                                    _selection = null;
+                                  }),
+                          ),
+                        if (preview != null)
+                          TextButton.icon(
+                            icon: const Icon(Icons.list_alt_rounded, size: 18),
+                            onPressed: () => _details(preview),
+                            label: const Text('查看详情'),
                           ),
                       ],
                     ),
-                  ),
-                ],
+                    if (widget.extended case final task?)
+                      Text('「${task.title}」延长至 ${clockTime(task.end)}，开始时间不变。'),
+                    if (widget.minimumStarts.length > 1)
+                      const Text('按所选延误同时发生计算。'),
+                    if (waiting) ...[
+                      const LinearProgressIndicator(),
+                      const Text('正在搜索全日方案…'),
+                    ] else if (_solverError)
+                      const Text('全日优化未完成，请重试。')
+                    else if (_solution?.option == null &&
+                        _solution != null &&
+                        options.isNotEmpty)
+                      Text(
+                        _solution!.status == SolveStatus.infeasible
+                            ? '保留原预约和时长时没有可行调整，仍可选择下方方案。'
+                            : '暂未找到更多方案。',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    if (preview != null && !waiting) ...[
+                      const SizedBox(height: 6),
+                      PlanPreview(
+                        tasks: widget.plan.tasks,
+                        option: preview,
+                        index: options.indexOf(preview),
+                        compact: _useEnergy,
+                      ),
+                      if (input != null) ...[
+                        if (input.fallback) const Text('作息或反馈未能读取，缺失部分采用默认值。'),
+                        if (input.memory.applied.isNotEmpty)
+                          Text(
+                            '已按 ${input.memory.applied.length} 条精力习惯校准。',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        EnergyComparison(
+                          change: EnergyChange(
+                            _baseline!,
+                            _scores[preview]!.evaluation,
+                            preview.tasks,
+                          ),
+                          from: input.from,
+                        ),
+                      ],
+                      const SizedBox(height: 6),
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            askFriend
+                                ? '要等朋友一起入场吗？'
+                                : options.length == 1
+                                ? '这样调整可以吗？'
+                                : '你想怎么安排？',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (showAI)
+                            TextButton.icon(
+                              onPressed: _summarizing || _working
+                                  ? null
+                                  : () => _summarize(options),
+                              icon: const Icon(
+                                Icons.auto_awesome_outlined,
+                                size: 16,
+                              ),
+                              label: Text(
+                                _summarizing
+                                    ? '生成中…'
+                                    : options.every(_summaries.containsKey)
+                                    ? '重新简述'
+                                    : 'AI 简述',
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (canKeep)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton(
+                            onPressed: _working
+                                ? null
+                                : () => Navigator.pop(context),
+                            child: Text(keep ? '推荐保持原安排' : '保持原安排'),
+                          ),
+                        ),
+                      RadioGroup<ReplanOption>(
+                        groupValue: _selection,
+                        onChanged: (option) {
+                          if (disabled) return;
+                          setState(() => _selection = option);
+                          if (_scroll.hasClients && _scroll.offset > 40) {
+                            _scroll.animateTo(
+                              0,
+                              duration: MediaQuery.disableAnimationsOf(context)
+                                  ? const Duration(milliseconds: 1)
+                                  : const Duration(milliseconds: 280),
+                              curve: Curves.easeOut,
+                            );
+                          }
+                        },
+                        child: Column(
+                          children: [
+                            for (final (i, option) in options.indexed)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: Material(
+                                  key: ObjectKey(option),
+                                  clipBehavior: Clip.antiAlias,
+                                  color: option == _selection
+                                      ? colors.primaryContainer
+                                      : colors.surfaceContainer,
+                                  borderRadius: BorderRadius.circular(14),
+                                  child: RadioListTile<ReplanOption>(
+                                    enabled: !disabled,
+                                    value: option,
+                                    contentPadding: const EdgeInsets.only(
+                                      right: 12,
+                                    ),
+                                    title: Text(
+                                      _summaries[option] ??
+                                          planSentence(
+                                            widget.plan.tasks,
+                                            option,
+                                          ),
+                                      style: theme.textTheme.bodyMedium
+                                          ?.copyWith(
+                                            color: option == _selection
+                                                ? colors.onPrimaryContainer
+                                                : colors.onSurface,
+                                          ),
+                                    ),
+                                    secondary: Text(
+                                      '${i + 1}',
+                                      style: theme.textTheme.labelMedium
+                                          ?.copyWith(
+                                            color: colors.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (fixed.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 14),
+                          child: Text(
+                            '保留固定时间　${fixed.map((task) => '${task.title} ${clockTime(task.start)}').join('、')}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                    ] else if (!waiting && !_solverError) ...[
+                      const SizedBox(height: 18),
+                      Text(
+                        canKeep ? '建议保持原安排' : '需要手动调整',
+                        style: theme.textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        canKeep
+                            ? (_baseline?.penalty == 0
+                                  ? '当前安排的精力充足。'
+                                  : '保留已开始的行程和预约后，暂未找到更合适的时段。')
+                            : '请核对时间、时长或前置行程，也可以试试全日优化。',
+                      ),
+                      if (!canKeep) ..._conflicts(),
+                      TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: Text(
+                          widget.noticeId == null ? '返回日程' : '返回通知详情',
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ],
             ),
           ),
@@ -416,15 +543,61 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                   child: SizedBox(
                     width: double.infinity,
                     child: FilledButton(
-                      onPressed: _working || _solving || _selection == null
-                          ? null
-                          : _apply,
+                      onPressed: disabled || _selection == null ? null : _apply,
                       child: Text(_working ? '正在应用…' : '确认并更新行程'),
                     ),
                   ),
                 ),
               ),
             ),
+    );
+  }
+
+  List<Widget> _conflicts() => [
+    for (final conflict in widget.analysis.conflicts)
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text('${clockTime(conflict.task.start)}　${conflict.task.title}'),
+        subtitle: Text(conflict.summary),
+      ),
+  ];
+
+  void _details(ReplanOption option) {
+    final names = {for (final task in widget.plan.tasks) task.id: task.title};
+    final theme = Theme.of(context);
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('调整详情', style: theme.textTheme.titleLarge),
+              const SizedBox(height: 10),
+              Text(option.title, style: theme.textTheme.titleMedium),
+              Text(option.description),
+              for (final move in planMoves(widget.plan.tasks, option))
+                ..._changes(move.before, move.after, names, theme.colorScheme),
+              if (widget.analysis.conflicts.isNotEmpty) ...[
+                const Divider(height: 28),
+                Text('调整前的冲突', style: theme.textTheme.titleMedium),
+                ..._conflicts(),
+              ],
+              if (_solution case final result?) ...[
+                const Divider(height: 24),
+                Text(
+                  '仅按时间优化的结果　${result.summary}',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 

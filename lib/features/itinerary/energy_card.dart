@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'energy_memory_page.dart';
+import 'energy_plot.dart';
 import 'energy_store.dart';
 import 'itinerary.dart';
 import 'plan_controller.dart';
@@ -267,7 +268,7 @@ class _EnergyCardState extends ConsumerState<EnergyCard>
                         ? () =>
                               setState(() => _selected = ((at - 1) ~/ 15) * 15)
                         : null,
-                    child: _TideChart(
+                    child: EnergyPlot(
                       forecast: forecast,
                       axis: _axis,
                       at: at,
@@ -399,7 +400,7 @@ class _EnergyCardState extends ConsumerState<EnergyCard>
                     child: Text(
                       future
                           ? '综合取三项最低值。点按曲线查看各时段。'
-                          : '综合取三项最低值。综合反馈影响三项，单项只调一条曲线。反馈在 3 小时内逐渐减弱。',
+                          : '折线看精力，柱形看任务负荷。综合取三项最低值，反馈在 3 小时内逐渐减弱。',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: colors.onSurfaceVariant,
                       ),
@@ -570,208 +571,6 @@ class _AxisSelector extends StatelessWidget {
 
     return Row(children: [tab(null), ...EnergyAxis.values.map(tab)]);
   }
-}
-
-class _TideChart extends StatelessWidget {
-  const _TideChart({
-    required this.forecast,
-    required this.axis,
-    required this.at,
-    required this.active,
-    required this.onSelect,
-  });
-  final EnergyForecast forecast;
-  final EnergyAxis? axis;
-  final int at;
-  final bool active;
-  final ValueChanged<int> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final style = theme.textTheme.labelSmall?.copyWith(
-      color: colors.onSurfaceVariant,
-    );
-    final scale = MediaQuery.textScalerOf(context).scale(11);
-    final gutter = scale * 2;
-    const height = 96.0;
-    return ExcludeSemantics(
-      child: LayoutBuilder(
-        builder: (context, box) {
-          final width = box.maxWidth - gutter;
-          void inspect(Offset p) {
-            final slot = ((p.dx - gutter) / width * 96).round().clamp(0, 95);
-            onSelect(slot * 15);
-          }
-
-          // Clamp the time badge at midnight without moving the cursor.
-          final badgeWidth = (scale * (active ? 5.9 : 3.8) + 12).clamp(
-            0.0,
-            box.maxWidth,
-          );
-          final left = (gutter + width * at / minutesPerDay - badgeWidth / 2)
-              .clamp(0.0, box.maxWidth - badgeWidth);
-          return GestureDetector(
-            key: const ValueKey('energy-tide-chart'),
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (d) => inspect(d.localPosition),
-            onHorizontalDragUpdate: (d) => inspect(d.localPosition),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: EdgeInsets.only(left: left),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Container(
-                      width: badgeWidth,
-                      padding: const EdgeInsets.symmetric(vertical: 2),
-                      decoration: BoxDecoration(
-                        color: colors.primaryContainer,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        '${active ? "现在 " : ""}${clockTime(at)}',
-                        textAlign: TextAlign.center,
-                        style: style?.copyWith(
-                          color: colors.onPrimaryContainer,
-                          letterSpacing: 0,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                Row(
-                  children: [
-                    SizedBox(
-                      width: gutter,
-                      height: height,
-                      child: Stack(
-                        children: [
-                          for (final level in EnergyLevel.values)
-                            Positioned(
-                              top:
-                                  height -
-                                  6 -
-                                  (height - 12) * level.target / 100 -
-                                  scale / 2,
-                              child: Text(
-                                '${level.target}',
-                                style: style?.copyWith(
-                                  height: 1,
-                                  letterSpacing: 0,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    CustomPaint(
-                      size: Size(width, height),
-                      painter: _TidePainter(forecast, at, colors, axis),
-                    ),
-                  ],
-                ),
-                Padding(
-                  padding: EdgeInsets.only(left: gutter),
-                  child: Row(
-                    children: [
-                      for (final tick in [0, 6, 12, 18, 24])
-                        Expanded(
-                          flex: tick == 0 || tick == 24 ? 1 : 2,
-                          child: Text(
-                            '$tick',
-                            style: style,
-                            textAlign: switch (tick) {
-                              0 => TextAlign.left,
-                              24 => TextAlign.right,
-                              _ => TextAlign.center,
-                            },
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _TidePainter extends CustomPainter {
-  _TidePainter(this.forecast, this.at, this.colors, this.axis);
-  final EnergyAxis? axis;
-  final EnergyForecast forecast;
-  final int at;
-  final ColorScheme colors;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width, h = size.height;
-    double y(int value) => h - 6 - (h - 12) * value / 100;
-    final grid = Paint()
-      ..color = colors.outlineVariant
-      ..strokeWidth = 1;
-    for (final level in [20, 45, 70]) {
-      canvas.drawLine(Offset(0, y(level)), Offset(w, y(level)), grid);
-    }
-    int score(int t) => forecast.at(t, axis);
-    final path = Path()..moveTo(0, y(score(0)));
-    // Include off-grid check-ins and sharp changes at their actual minute.
-    for (var i = 1; i < minutesPerDay; i++) {
-      final jump = (score(i) - score(i - 1)).abs() > 2;
-      if (i % 15 == 0 || i == at || jump) {
-        if (i > 1 && jump) {
-          path.lineTo(w * (i - 1) / minutesPerDay, y(score(i - 1)));
-        }
-        path.lineTo(w * i / minutesPerDay, y(score(i)));
-      }
-    }
-    path.lineTo(w, y(score(1439)));
-    final area = Path.from(path)
-      ..lineTo(w, h)
-      ..lineTo(0, h)
-      ..close();
-    canvas.drawPath(
-      area,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            colors.primary.withValues(alpha: .33),
-            colors.primary.withValues(alpha: .015),
-          ],
-        ).createShader(Offset.zero & size),
-    );
-    canvas.drawPath(
-      path,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeJoin = StrokeJoin.round
-        ..color = colors.primary
-        ..strokeWidth = 2.4,
-    );
-    final p = Offset(w * at / minutesPerDay, y(score(at)));
-    canvas.drawLine(
-      Offset(p.dx, 0),
-      Offset(p.dx, h),
-      Paint()..color = colors.primary.withValues(alpha: .55),
-    );
-    canvas.drawCircle(p, 6, Paint()..color = colors.surface);
-    canvas.drawCircle(p, 4, Paint()..color = colors.primary);
-  }
-
-  @override
-  bool shouldRepaint(_TidePainter old) =>
-      old.axis != axis ||
-      old.at != at ||
-      old.forecast != forecast ||
-      old.colors != colors;
 }
 
 class _ProfileDialog extends StatefulWidget {

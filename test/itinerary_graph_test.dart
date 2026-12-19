@@ -226,14 +226,14 @@ void main() {
       await tester.ensureVisible(review);
       await tester.pumpAndSettle();
       await tester.tap(review);
-      for (var i = 0; i < 40 && find.text('已证明全日最优').evaluate().isEmpty; i++) {
+      for (var i = 0; i < 40 && find.text('这样调整可以吗？').evaluate().isEmpty; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 25)),
         );
         await tester.pump(const Duration(milliseconds: 100));
       }
-      expect(find.text('已证明全日最优'), findsOneWidget);
-      await press('全日最优方案');
+      expect(find.text('这样调整可以吗？'), findsOneWidget);
+      await press('「开会」改到 09:00，「购物」改到 11:10。');
       expect(repo.writes, 0);
       await press('确认并更新行程');
       expect(repo.writes, 1);
@@ -258,9 +258,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(compare);
     await tester.pumpAndSettle();
-    expect(find.text('改到 15:00 入场'), findsOneWidget);
+    expect(find.text('等朋友一起，15:00 入场，看 90 分钟。'), findsOneWidget);
     await tester.tap(find.text('全日优化'));
-    final impossible = find.textContaining('全日无解');
+    final impossible = find.textContaining('保留原预约和时长时没有可行调整');
     for (var i = 0; i < 40 && impossible.evaluate().isEmpty; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 25)),
@@ -268,7 +268,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(impossible, findsOneWidget);
-    expect(find.text('改到 15:00 入场'), findsOneWidget);
+    expect(find.text('等朋友一起，15:00 入场，看 90 分钟。'), findsOneWidget);
     expect(repo.writes, 0);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();

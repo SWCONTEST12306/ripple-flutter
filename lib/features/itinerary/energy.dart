@@ -217,7 +217,11 @@ enum EnergyMood {
 }
 
 class EnergyForecast {
-  EnergyForecast._(this._axes, this._available);
+  EnergyForecast._(this._axes, this._available, this._work);
+  final List<List<double>> _work;
+  double loadAt(int minute, EnergyAxis? axis) => axis == null
+      ? max(_work[0][minute], max(_work[1][minute], _work[2][minute]))
+      : _work[axis.index][minute];
   final List<List<int>> _axes;
   final risks = <({ItineraryTask task, int score})>[];
   final List<bool> _available;
@@ -315,7 +319,7 @@ class EnergyForecast {
         debts[a] = debts[a].clamp(-12, 100);
       }
     }
-    final forecast = EnergyForecast._(values, free);
+    final forecast = EnergyForecast._(values, free, work);
     for (final task in tasks) {
       if (task.duration <= 0 ||
           task.end <= assessFrom ||
