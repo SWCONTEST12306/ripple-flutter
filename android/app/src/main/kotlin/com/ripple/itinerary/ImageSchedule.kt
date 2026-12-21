@@ -116,11 +116,7 @@ internal object ImageSchedule {
             fail(result, "image_missing", "图片文件不存在或无法读取。")
             return
         }
-        val config = try {
-            ModelSettings.current(app)
-        } catch (_: Exception) {
-            null
-        }
+        val config = ModelRequest.configuration(app)
         if (config == null) {
             fail(result, "model_missing", "还没有配置 AI 模型。")
             return
@@ -240,8 +236,8 @@ internal object ImageSchedule {
         if (DebugSettings.blockApi(context)) {
             // 调试开关：提示词和参数已经写进日志，到此为止，不再发送请求。
             throw ExtractionFailure(
-                "debug_blocked",
-                "调试模式：已生成请求日志，未发送模型请求。",
+                ModelRequest.blockedCode,
+                ModelRequest.blockedMessage,
             )
         }
 

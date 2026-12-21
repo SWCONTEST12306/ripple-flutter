@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../settings/ai_notice.dart';
 import 'itinerary.dart';
 
 class EnergyEditor extends StatefulWidget {
@@ -89,13 +90,22 @@ class _EnergyEditorState extends State<EnergyEditor> {
       final value = TaskEnergy.tryParse(jsonDecode(raw ?? 'null'));
       if (value == null) throw const FormatException();
       _set(value, ai: true);
-    } catch (e) {
+    } on PlatformException catch (e) {
       if (!mounted || ticket != _revision) return;
       setState(() {
         _waiting = false;
-        _error = e is PlatformException && e.message != null
-            ? e.message
-            : '未获得有效推荐，已保留当前设置。';
+        _error = null;
+      });
+      if (await showAiFailureNotice(context, code: e.code)) return;
+      if (!mounted || ticket != _revision) return;
+      setState(() {
+        _error = e.message ?? '未获得有效推荐，已保留当前设置。';
+      });
+    } catch (_) {
+      if (!mounted || ticket != _revision) return;
+      setState(() {
+        _waiting = false;
+        _error = '未获得有效推荐，已保留当前设置。';
       });
     }
   }
@@ -123,6 +133,7 @@ class _EnergyEditorState extends State<EnergyEditor> {
 
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
+      leading: const Icon(Icons.bolt_outlined),
       title: const Text('精力需求'),
       subtitle: Text(
         '$source · ${energy.summary}',
@@ -180,7 +191,7 @@ class _EnergyEditorState extends State<EnergyEditor> {
           _levels(energy.focus, (v) => change(focus: v)),
         ],
         if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
-          Text('点「AI 推荐」仅向已配置的模型发送行程名称和时长。', style: theme.textTheme.bodySmall),
+          Text('点「AI 推荐」会使用设置中的 AI 模型，调试模式可阻断并查看请求日志。', style: theme.textTheme.bodySmall),
         Wrap(
           spacing: 8,
           children: [

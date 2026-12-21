@@ -10,7 +10,7 @@ import java.io.File
 import java.io.FileNotFoundException
 
 /**
- * 开发调试开关。开启 [blockApi] 后，通知提取与图片识别只生成本地请求日志，
+ * 开发调试开关。开启 [blockApi] 后，所有 AI 请求只生成本地请求日志，
  * 不再把请求发送给模型服务，用于核对提示词/参数并避免消耗 token。
  *
  * 配置保存在 noBackupFilesDir，不参与系统备份。
@@ -52,6 +52,7 @@ internal object DebugSettings {
                     "save" -> {
                         val block = call.argument<Boolean>("blockApi") ?: false
                         write(context, Configuration(block))
+                        NotificationExtractor.wake(context)
                         result.success(null)
                     }
                     else -> result.notImplemented()

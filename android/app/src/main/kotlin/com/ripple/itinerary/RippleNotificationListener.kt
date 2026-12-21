@@ -277,7 +277,7 @@ internal object NotificationInbox {
             try {
                 val authorized = hasAccess(context)
                 val entries = (records(context) + inputs(context)).sortedByDescending { it.notice.postedAt }
-                val settings = runCatching { ModelSettings.current(context) }.getOrNull()
+                val settings = runCatching { ModelRequest.configuration(context) }.getOrNull()
                 val sources = runCatching { NotificationSources.current(context) }.getOrNull()
                 main.post {
                     result.success(mapOf("authorized" to authorized, "entries" to entries.map {

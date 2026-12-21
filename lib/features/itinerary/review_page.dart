@@ -2,10 +2,11 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart'
     show compute, defaultTargetPlatform, kIsWeb, TargetPlatform;
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../settings/ai_notice.dart';
 import 'energy_comparison.dart';
 import 'energy_store.dart';
 import 'itinerary.dart';
@@ -103,6 +104,15 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
         checked[options[i]] = sentence;
       }
       _summaries.addAll(checked);
+    } on PlatformException catch (error) {
+      if (mounted) {
+        final handled = await showAiFailureNotice(context, code: error.code);
+        if (!handled && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('AI 简述暂不可用，已保留本地摘要。')),
+          );
+        }
+      }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context)

@@ -7,7 +7,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../image_schedule/image_schedule_channel.dart';
 import '../image_schedule/image_schedule_flow.dart';
-import '../notifications/event_editor.dart';
 import '../notifications/notification_association.dart';
 import '../notifications/notification_import.dart';
 import '../notifications/notification_inbox.dart';
@@ -264,7 +263,7 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
       while (mounted) {
         final text = await _textChannel.invokeMethod<String>('take');
         if (text == null || !mounted) return;
-        await _recordEvent(text);
+        await _addFromText(text);
       }
     } on MissingPluginException {
       // Older hosts do not support text sharing.
@@ -278,25 +277,14 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
     }
   }
 
-  Future<void> _recordEvent([String? text]) async {
-    _closeAddMenu();
-    final key = await Navigator.of(context).push<String>(
+  Future<void> _addFromText(String text) async {
+    final saved = await Navigator.of(context).push<DateTime>(
       MaterialPageRoute(
-        builder: (_) => EventEditor(
-          sharedText: text,
-          day: text == null ? _day : planDay(DateTime.now()),
-        ),
+        builder: (_) =>
+            TaskEditor(day: planDay(DateTime.now()), initialText: text),
       ),
     );
-    if (!mounted || key == null) return;
-    unawaited(
-      Navigator.of(context).push<void>(
-        MaterialPageRoute(
-          builder: (_) =>
-              NotificationInboxPage(onViewPlan: _viewPlan, initialKey: key),
-        ),
-      ),
-    );
+    if (saved != null) unawaited(_syncNotifications());
   }
 
   void _closeAddMenu() {
@@ -431,12 +419,6 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
       children: [
         if (_addMenuOpen) ...[
           _addMenuItem(
-            label: '录入事件',
-            icon: Icons.text_snippet_outlined,
-            onPressed: _working ? null : _recordEvent,
-          ),
-          const SizedBox(height: 12),
-          _addMenuItem(
             label: '图片识别日程',
             icon: Icons.image_search,
             onPressed: _working
@@ -448,7 +430,7 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
           ),
           const SizedBox(height: 12),
           _addMenuItem(
-            label: '手动添加',
+            label: '添加行程',
             icon: Icons.edit_note,
             onPressed: _working
                 ? null

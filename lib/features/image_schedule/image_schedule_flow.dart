@@ -4,7 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../notifications/notification_analysis.dart';
-import '../notifications/notification_model_page.dart';
+import '../settings/ai_notice.dart';
 import 'image_schedule_channel.dart';
 import 'image_schedule_import.dart';
 import 'image_schedule_review_dialog.dart';
@@ -120,54 +120,7 @@ Future<void> _showFailure(
   BuildContext context,
   ImageScheduleFailure error,
 ) async {
-  if (error.code == 'debug_blocked') {
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('调试模式已开启'),
-        content: const Text(
-          '已生成请求日志，但没有发送模型请求。'
-          '可在「设置 → 开发 → 日志」里查看提示词和参数。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('知道了'),
-          ),
-        ],
-      ),
-    );
-    return;
-  }
-  if (error.code == 'model_missing' ||
-      error.code == 'model_storage_unavailable') {
-    final configure = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('还没有配置 AI 模型'),
-        content: const Text(
-          '图片里的文字会发送给 AI 整理成日程。'
-          '请先在「设置 · AI 模型设置」里填写模型服务。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('稍后'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('去设置'),
-          ),
-        ],
-      ),
-    );
-    if (configure == true && context.mounted) {
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute(builder: (_) => const NotificationModelPage()),
-      );
-    }
-    return;
-  }
+  if (await showAiFailureNotice(context, code: error.code)) return;
   if (error.code == 'busy') {
     ScaffoldMessenger.of(
       context,

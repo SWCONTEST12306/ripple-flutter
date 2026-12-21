@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../itinerary/day_picker.dart';
 import '../itinerary/itinerary.dart';
 import '../itinerary/plan_controller.dart';
+import '../settings/ai_notice.dart';
 import 'event_context_dialog.dart';
 import 'event_text.dart';
 import 'event_understanding.dart';
@@ -137,7 +138,7 @@ class _EventEditorState extends ConsumerState<EventEditor> {
   bool _analyzing = false;
   bool _sending = false;
   int _requestId = 0;
-  NotificationModel? _model;
+  late NotificationModel _model;
   late final Future<void> _configuration;
   String? _parsedText;
   _EventDraft get _draft => _drafts[_index];
@@ -162,12 +163,8 @@ class _EventEditorState extends ConsumerState<EventEditor> {
   }
 
   Future<void> _loadModel() async {
-    try {
-      final model = await NotificationModel.read();
-      if (mounted && model != null) setState(() => _model = model);
-    } on Exception {
-      // The local form remains usable when model settings are unavailable.
-    }
+    final model = await NotificationModel.readOrDefault();
+    if (mounted) setState(() => _model = model);
   }
 
   void _suggest() {
@@ -216,8 +213,8 @@ class _EventEditorState extends ConsumerState<EventEditor> {
     });
     try {
       await _configuration;
+      if (!mounted || id != _requestId) return;
       final model = _model;
-      if (!mounted || model == null || id != _requestId) return;
       final request = attach
           ? await showDialog<EventUnderstanding>(
               context: context,
@@ -244,6 +241,18 @@ class _EventEditorState extends ConsumerState<EventEditor> {
         _index = 0;
         _drafts = [for (final event in events) _EventDraft(event, widget.day)];
       });
+    } on PlatformException catch (error) {
+      if (!mounted || id != _requestId) return;
+      final handled = await showAiFailureNotice(context, code: error.code);
+      if (handled || !mounted || id != _requestId) return;
+      final reason = error.message?.trim();
+      messages.showSnackBar(
+        SnackBar(
+          content: Text(
+            '${reason == null || reason.isEmpty ? '模型解析未完成。' : reason}请核对下方内容。',
+          ),
+        ),
+      );
     } catch (error) {
       if (!mounted || id != _requestId) return;
       final reason = error is PlatformException && error.message != null
@@ -326,14 +335,28 @@ class _EventEditorState extends ConsumerState<EventEditor> {
     T value,
     String Function(T) name,
     ValueChanged<T> update,
+    IconData icon,
   ) => DropdownButtonFormField<T>(
     key: ValueKey((label, value)),
     initialValue: value,
     isExpanded: true,
-    decoration: InputDecoration(labelText: label),
+    decoration: InputDecoration(
+      labelText: label,
+      prefixIcon: Icon(icon),
+    ),
     items: [
       for (final item in values)
-        DropdownMenuItem(value: item, child: Text(name(item))),
+        DropdownMenuItem(
+          value: item,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 18),
+              const SizedBox(width: 8),
+              Text(name(item)),
+            ],
+          ),
+        ),
     ],
     onChanged: (next) => setState(() => update(next as T)),
   );
@@ -411,13 +434,18 @@ class _EventEditorState extends ConsumerState<EventEditor> {
     String value,
     int max,
     ValueChanged<String> update,
+    IconData icon,
   ) => TextFormField(
     key: ValueKey(label),
     initialValue: value,
     onChanged: update,
     keyboardType: TextInputType.number,
     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-    decoration: InputDecoration(labelText: label, suffixText: '分钟'),
+    decoration: InputDecoration(
+      labelText: label,
+      prefixIcon: Icon(icon),
+      suffixText: '分钟',
+    ),
     validator: (s) => _EventDraft.minuteError(s, max),
   );
 
@@ -524,21 +552,20 @@ class _EventEditorState extends ConsumerState<EventEditor> {
                             labelText: '原文（选填）',
                             hintText: '明天下午的会议提前到上午十点。',
                             counterText: '',
+                            prefixIcon: Icon(Icons.notes_outlined),
                           ),
                         ),
                       ],
-                      if (!editing &&
-                          (widget.sharedText == null || _model != null))
+                      if (!editing)
                         Wrap(
                           alignment: WrapAlignment.end,
                           spacing: 8,
                           children: [
-                            if (_model != null)
-                              TextButton.icon(
-                                onPressed: () => _analyze(attach: true),
-                                icon: const Icon(Icons.attach_file, size: 18),
-                                label: const Text('附带行程'),
-                              ),
+                            TextButton.icon(
+                              onPressed: () => _analyze(attach: true),
+                              icon: const Icon(Icons.attach_file, size: 18),
+                              label: const Text('附带行程'),
+                            ),
                             FilledButton.tonalIcon(
                               onPressed: _analyzing ? null : _analyze,
                               icon: const Icon(
@@ -578,6 +605,7 @@ class _EventEditorState extends ConsumerState<EventEditor> {
                             decoration: const InputDecoration(
                               labelText: '事件名称',
                               counterText: '',
+                              prefixIcon: Icon(Icons.title),
                             ),
                             validator: (value) =>
                                 value == null || value.trim().isEmpty
@@ -593,6 +621,7 @@ class _EventEditorState extends ConsumerState<EventEditor> {
                               _draft.kind,
                               (v) => v.label,
                               (v) => _draft.kind = v,
+                              Icons.category_outlined,
                             ),
                           if (_draft.kind != EventKind.newEvent) ...[
                             _when(true),
@@ -604,6 +633,7 @@ class _EventEditorState extends ConsumerState<EventEditor> {
                               decoration: const InputDecoration(
                                 labelText: '原地点',
                                 counterText: '',
+                                prefixIcon: Icon(Icons.place_outlined),
                               ),
                             ),
                           ],
@@ -613,6 +643,7 @@ class _EventEditorState extends ConsumerState<EventEditor> {
                               _draft.delay,
                               10080,
                               (v) => _draft.delay = v,
+                              Icons.hourglass_bottom,
                             ),
                           if (_draft.kind != EventKind.cancelled) ...[
                             _when(false),
@@ -626,6 +657,7 @@ class _EventEditorState extends ConsumerState<EventEditor> {
                                     ? '地点'
                                     : '新地点',
                                 counterText: '',
+                                prefixIcon: const Icon(Icons.place_outlined),
                               ),
                             ),
                             _minutes(
@@ -633,6 +665,7 @@ class _EventEditorState extends ConsumerState<EventEditor> {
                               _draft.duration,
                               1439,
                               (v) => _draft.duration = v,
+                              Icons.timer_outlined,
                             ),
                           ],
                           TextFormField(
@@ -642,6 +675,7 @@ class _EventEditorState extends ConsumerState<EventEditor> {
                             decoration: const InputDecoration(
                               labelText: '参与人',
                               hintText: '多人用顿号分隔',
+                              prefixIcon: Icon(Icons.people_outline),
                             ),
                           ),
                           Row(
@@ -655,6 +689,7 @@ class _EventEditorState extends ConsumerState<EventEditor> {
                                   _draft.priority,
                                   (v) => v.label,
                                   (v) => _draft.priority = v,
+                                  Icons.flag_outlined,
                                 ),
                               ),
                               Expanded(
@@ -664,6 +699,7 @@ class _EventEditorState extends ConsumerState<EventEditor> {
                                   _draft.validity,
                                   (v) => v.label,
                                   (v) => _draft.validity = v,
+                                  Icons.fact_check_outlined,
                                 ),
                               ),
                             ],

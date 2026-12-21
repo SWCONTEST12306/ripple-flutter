@@ -101,4 +101,24 @@ void main() {
     expect(parse('明天两点和小明、小李开会'), hasLength(1));
     expect(parse('明天14:00到16:00开会'), hasLength(1));
   });
+
+  test('durations come from labels, ranges and end-time phrases', () {
+    final labeled = parse('明天下午两点在会议室A开会，时长1个半小时').single;
+    expect(labeled.title, '开会');
+    expect(labeled.location, '会议室A');
+    expect(labeled.time, '14:00');
+    expect(labeled.durationMinutes, 90);
+    expect(parse('明天14:00到16:00开会').single.durationMinutes, 120);
+    expect(parse('两点开会，四点结束').single.durationMinutes, 120);
+    expect(parse('两点开会，持续到四点').single.durationMinutes, 120);
+    expect(parse('开会1小时30分钟').single.durationMinutes, 90);
+    expect(parse('开会半小时').single.durationMinutes, 30);
+    expect(parse('开会1.5h').single.durationMinutes, 90);
+    final quick = parse('今晚8点写半个钟作业', DateTime(2026, 12, 21, 21)).single;
+    expect(quick.title, '写作业');
+    expect(quick.date, '2026-12-21');
+    expect(quick.time, '20:00');
+    expect(quick.durationMinutes, 30);
+    expect(parse('开会一个钟').single.durationMinutes, 60);
+  });
 }

@@ -111,10 +111,11 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: const Icon(Icons.bug_report_outlined),
             title: const Text('调试功能已开启'),
             content: const Text(
-              '从现在起，通知解析和图片识别只会生成包含提示词和参数的本地日志，'
+              '从现在起，所有 AI 请求（通知解析、文本/图片识别、AI 简述和精力推荐）'
+              '只会生成包含提示词和参数的本地日志，'
               '不再发送模型请求，避免消耗 token。'
               '已排队但尚未发送的请求也会被拦下；'
-              '关闭开关后，新收到的通知和新发起的图片识别恢复发送，已拦下的记录不会自动补发。',
+              '关闭开关后，新发起的 AI 请求恢复发送，已拦下的记录不会自动补发。',
             ),
             actions: [
               FilledButton(

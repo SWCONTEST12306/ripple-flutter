@@ -34,6 +34,20 @@ class NotificationModel {
     return NotificationModel(url, saved['model'] as String);
   }
 
+  /// 读取模型配置；没有保存或不完整时返回默认占位配置。
+  ///
+  /// 是否允许发请求（包括调试开关开启时的无密钥阻断）统一交给原生层判断，
+  /// 界面不再在调用 AI 前各自判断有没有填写密钥。
+  static Future<NotificationModel> readOrDefault() async {
+    try {
+      final saved = await read();
+      if (saved != null) return saved;
+    } catch (_) {
+      // 配置不完整或通道不可用时，使用默认占位配置继续交给原生层处理。
+    }
+    return NotificationModel(Uri.parse(defaultUrl), defaultModel);
+  }
+
   Future<void> save(String? credential) => _channel.invokeMethod('save', {
     'url': baseUrl.toString(),
     'model': model,
