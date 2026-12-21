@@ -587,11 +587,14 @@ class _NotificationDetailState extends State<_NotificationDetail> {
         plan.tasks,
       ).replanningStart;
       if (start == null) throw const FormatException('请核对最新行程时间。');
+      final now = DateTime.now();
+      final from = day == planDay(now) ? now.hour * 60 + now.minute : 0;
       final (:analysis, :options) = PlanController.planner.replanChange(
         plan.tasks,
         task.id,
         start,
         lockAnchor: event.kind == EventKind.changed && event.time != null,
+        from: from,
       );
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
       final applied = await Navigator.of(context).push<bool>(

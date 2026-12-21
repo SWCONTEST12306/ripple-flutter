@@ -349,6 +349,8 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
     bool energyOnly = false,
   }) {
     final day = _day;
+    final now = DateTime.now();
+    final from = day == planDay(now) ? now.hour * 60 + now.minute : 0;
     Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => ReviewPage(
@@ -357,7 +359,11 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
           analysis: analysis,
           options: energyOnly
               ? const []
-              : PlanController.planner.options(plan.tasks, analysis),
+              : PlanController.planner.options(
+                  plan.tasks,
+                  analysis,
+                  from: from,
+                ),
           energyOnly: energyOnly,
           // The demo delay is already in the saved plan. Do not undo it.
           minimumStarts: {

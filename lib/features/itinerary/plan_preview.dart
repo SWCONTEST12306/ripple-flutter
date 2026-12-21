@@ -95,7 +95,8 @@ String planSentence(List<ItineraryTask> tasks, ReplanOption option) {
   return '${describe(moves.first)}，另有 ${moves.length - 1} 项调整。';
 }
 
-/// The same task stays on the same line while its time and duration change.
+/// A horizontal timeline keeps every task on one row while comparing before
+/// and after. The morph only plays when switching from before to after.
 class PlanPreview extends StatefulWidget {
   const PlanPreview({
     super.key,
@@ -103,9 +104,11 @@ class PlanPreview extends StatefulWidget {
     required this.option,
     required this.index,
     this.compact = false,
+    this.otherTasks = const [],
   });
   final bool compact;
   final List<ItineraryTask> tasks;
+  final List<ItineraryTask> otherTasks;
   final ReplanOption option;
   final int index;
 
@@ -151,25 +154,30 @@ class _PlanPreviewState extends State<PlanPreview> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context), colors = theme.colorScheme;
     final moves = planMoves(widget.tasks, widget.option);
-    final changed = moves.map((m) => m.before.id).toSet();
-    final rows = moves.take(widget.compact ? 2 : 4).toList();
-    final others = widget.tasks.where((t) => !changed.contains(t.id));
-    // Include a nearby unchanged event for context in small plans.
-    if (widget.tasks.length <= 4 && !widget.compact) {
-      rows.addAll(others.map((t) => (before: t, after: t)));
+    final changed = {for (final move in moves) move.before.id};
+    final originals = {for (final task in widget.tasks) task.id: task};
+    final afters = {for (final task in widget.option.tasks) task.id: task};
+    final rows = <({String id, ItineraryTask before, ItineraryTask after, bool other})>[];
+    for (final id in {...originals.keys, ...afters.keys}) {
+      final after = afters[id] ?? originals[id]!;
+      rows.add((id: id, before: originals[id] ?? after, after: after, other: false));
+    }
+    for (final task in widget.otherTasks) {
+      rows.add((id: 'other-${task.id}', before: task, after: task, other: true));
     }
     if (rows.isEmpty) return const SizedBox.shrink();
-    rows.sort((a, b) => a.before.start.compareTo(b.before.start));
-    final all = rows.expand((m) => [m.before, m.after]);
-    final start = all.map((t) => t.start).reduce(math.min) ~/ 30 * 30;
+    final all = [for (final row in rows) ...([row.before, row.after])];
+    final start = all.map((task) => task.start).reduce(math.min) ~/ 30 * 30;
     final end = math.max(
       start + 30,
-      ((all.map((t) => t.end).reduce(math.max) + 29) ~/ 30) * 30,
+      ((all.map((task) => task.end).reduce(math.max) + 29) ~/ 30) * 30,
     );
-    final duration = Duration(milliseconds: _reduceMotion ? 0 : 650);
+    final duration = Duration(milliseconds: _after && !_reduceMotion ? 650 : 0);
     final muted = theme.textTheme.bodySmall?.copyWith(
       color: colors.onSurfaceVariant,
     );
+    final shownMoves = moves.take(widget.compact ? 2 : 4).toList();
+    final hasGrey = rows.any((row) => !changed.contains(row.id));
     return Material(
       color: colors.surfaceContainerHigh,
       borderRadius: BorderRadius.circular(20),
@@ -210,99 +218,152 @@ class _PlanPreviewState extends State<PlanPreview> {
                   ),
               ],
             ),
-            for (final row in rows)
+            SizedBox(
+              height: 26,
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final axisWidth = math.max(box.maxWidth, 1.0);
+                  final unit = axisWidth / (end - start);
+                  double leftFor(ItineraryTask task) {
+                    final raw =
+                        (task.start - start) * unit + (task.duration > 0 ? 1 : 0);
+                    return raw
+                        .clamp(0.0, math.max(0.0, axisWidth - 4))
+                        .toDouble();
+                  }
+
+                  double widthFor(ItineraryTask task) {
+                    final raw = task.duration > 0
+                        ? task.duration * unit - 2
+                        : 4.0;
+                    final left = leftFor(task);
+                    return raw
+                        .clamp(4.0, math.max(4.0, axisWidth - left))
+                        .toDouble();
+                  }
+
+                  Widget bar({
+                    required Key barKey,
+                    required ItineraryTask task,
+                    required bool isChanged,
+                    required bool isOther,
+                    required bool ghost,
+                  }) {
+                    final color = isOther || !isChanged
+                        ? colors.outline.withValues(alpha: .5)
+                        : _after
+                        ? colors.primary
+                        : colors.tertiary;
+                    return AnimatedPositioned(
+                      key: barKey,
+                      duration: ghost ? Duration.zero : duration,
+                      curve: Curves.easeInOutCubic,
+                      left: leftFor(task),
+                      top: 7,
+                      width: widthFor(task),
+                      height: 12,
+                      child: AnimatedContainer(
+                        duration: ghost ? Duration.zero : duration,
+                        decoration: BoxDecoration(
+                          color: ghost ? null : color,
+                          border: ghost
+                              ? Border.all(color: colors.tertiary, width: 1.2)
+                              : null,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    );
+                  }
+
+                  return Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        top: 12,
+                        child: Container(
+                          height: 3,
+                          color: colors.outlineVariant.withValues(alpha: .55),
+                        ),
+                      ),
+                      for (final row in rows)
+                        if (!changed.contains(row.id))
+                          bar(
+                            barKey: ValueKey('bar-${row.id}'),
+                            task: _after ? row.after : row.before,
+                            isChanged: false,
+                            isOther: row.other,
+                            ghost: false,
+                          ),
+                      for (final row in rows)
+                        if (changed.contains(row.id) && _after)
+                          bar(
+                            barKey: ValueKey('ghost-${row.id}'),
+                            task: row.before,
+                            isChanged: true,
+                            isOther: false,
+                            ghost: true,
+                          ),
+                      for (final row in rows)
+                        if (changed.contains(row.id))
+                          bar(
+                            barKey: ValueKey('bar-${row.id}'),
+                            task: _after ? row.after : row.before,
+                            isChanged: true,
+                            isOther: false,
+                            ghost: false,
+                          ),
+                    ],
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 2),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(clockTime(start), style: muted),
+                if (moves.length > shownMoves.length)
+                  Text('另有 ${moves.length - shownMoves.length} 项', style: muted)
+                else if (hasGrey)
+                  Text('灰色为其他安排', style: muted),
+                Text(end == 1440 ? '24:00' : clockTime(end), style: muted),
+              ],
+            ),
+            const SizedBox(height: 6),
+            for (final move in shownMoves)
               Builder(
                 builder: (context) {
-                  final t = _after ? row.after : row.before;
-                  final isChange = changed.contains(t.id);
-                  final color = !isChange
-                      ? colors.outline
-                      : _after
-                      ? colors.primary
-                      : colors.tertiary;
-                  final time = t.duration == 0
-                      ? clockTime(t.start)
-                      : '${clockTime(t.start)} – ${clockTime(t.end)}';
+                  final task = _after ? move.after : move.before;
+                  final time = task.duration == 0
+                      ? clockTime(task.start)
+                      : '${clockTime(task.start)} – ${clockTime(task.end)}';
                   return Padding(
-                    padding: const EdgeInsets.only(bottom: 9),
-                    child: Column(
+                    padding: const EdgeInsets.only(bottom: 7),
+                    child: Row(
                       children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                t.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodyMedium,
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth:
-                                    MediaQuery.sizeOf(context).width * .49,
-                              ),
-                              child: Text(
-                                time,
-                                textAlign: TextAlign.end,
-                                style: theme.textTheme.labelMedium?.copyWith(
-                                  color: isChange
-                                      ? color
-                                      : colors.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
+                        Expanded(
+                          child: Text(
+                            task.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium,
+                          ),
                         ),
-                        const SizedBox(height: 4),
-                        SizedBox(
-                          height: 10,
-                          child: LayoutBuilder(
-                            builder: (context, box) {
-                              final unit = (box.maxWidth - 10) / (end - start);
-                              return Stack(
-                                alignment: Alignment.centerLeft,
-                                children: [
-                                  Container(
-                                    height: 3,
-                                    color: colors.outlineVariant.withValues(
-                                      alpha: .55,
-                                    ),
-                                  ),
-                                  if (isChange)
-                                    Positioned(
-                                      left: (row.before.start - start) * unit,
-                                      child: Container(
-                                        height: 10,
-                                        width: row.before.duration * unit + 10,
-                                        decoration: BoxDecoration(
-                                          border: Border.all(
-                                            color: colors.outline,
-                                          ),
-                                          borderRadius: BorderRadius.circular(
-                                            6,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  AnimatedPositioned(
-                                    duration: duration,
-                                    curve: Curves.easeInOutCubic,
-                                    left: (t.start - start) * unit,
-                                    width: t.duration * unit + 10,
-                                    child: AnimatedContainer(
-                                      duration: duration,
-                                      height: 10,
-                                      decoration: BoxDecoration(
-                                        color: color,
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              );
-                            },
+                        const SizedBox(width: 4),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: MediaQuery.sizeOf(context).width * .49,
+                          ),
+                          child: Text(
+                            time,
+                            textAlign: TextAlign.end,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: _after
+                                  ? colors.primary
+                                  : colors.tertiary,
+                            ),
                           ),
                         ),
                       ],
@@ -310,15 +371,6 @@ class _PlanPreviewState extends State<PlanPreview> {
                   );
                 },
               ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(clockTime(start), style: muted),
-                if (moves.length > rows.length)
-                  Text('另有 ${moves.length - rows.length} 项', style: muted),
-                Text(end == 1440 ? '24:00' : clockTime(end), style: muted),
-              ],
-            ),
           ],
         ),
       ),

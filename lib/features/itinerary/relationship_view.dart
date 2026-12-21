@@ -99,11 +99,16 @@ class _RelationshipViewState extends ConsumerState<RelationshipView> {
       return;
     }
     const planner = PlanController.planner;
+    final now = DateTime.now();
+    final from = widget.day == planDay(now)
+        ? now.hour * 60 + now.minute
+        : 0;
     final result = starts.length == 1 && extended == null
         ? planner.replanChange(
             snapshot.tasks,
             starts.keys.single,
             starts.values.single,
+            from: from,
           )
         : (
             analysis: planner.analyze([

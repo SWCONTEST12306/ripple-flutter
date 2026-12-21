@@ -368,6 +368,10 @@ class Planner {
     String id,
     int start, {
     bool lockAnchor = false,
+    int from = 0,
+    Set<String> locked = const {},
+    Map<String, int> minimumStarts = const {},
+    List<ItineraryTask>? nextDayTasks,
   }) {
     final proposed = [
       for (final item in saved)
@@ -382,6 +386,10 @@ class Planner {
         anchorId: id,
         lockAnchor: lockAnchor,
         original: saved,
+        from: from,
+        locked: locked,
+        minimumStarts: minimumStarts,
+        nextDayTasks: nextDayTasks,
       ),
     );
   }
@@ -392,6 +400,10 @@ class Planner {
     List<ItineraryTask>? original,
     String? anchorId,
     bool lockAnchor = false,
+    int from = 0,
+    Set<String> locked = const {},
+    Map<String, int> minimumStarts = const {},
+    List<ItineraryTask>? nextDayTasks,
   }) {
     if (analysis.conflicts.isEmpty && anchorId == null) return const [];
     final byId = {for (final task in tasks) task.id: task};
@@ -401,6 +413,12 @@ class Planner {
         : {for (final task in original) task.id: task};
     final anchor = byId[anchorId];
     if (anchorId != null && anchor?.timing != Timing.flexible) return const [];
+    final lockedIds = {
+      ...locked,
+      if (from > 0)
+        for (final task in tasks)
+          if (task.start < from) task.id,
+    };
     final meeting = byId[demoMeeting];
     final exhibition = byId[demoExhibition];
     final options = <String, ReplanOption>{};
@@ -422,18 +440,28 @@ class Planner {
       };
       final settled = [
         for (final task in revised)
-          if (task.timing == Timing.flexible && blocked.contains(task.id))
+          if (task.timing == Timing.flexible &&
+              blocked.contains(task.id) &&
+              !lockedIds.contains(task.id))
             task.reschedule(start: preview.earliestStarts[task.id]!)
           else
             task,
       ];
       if (settled.any(
-        (task) =>
-            task.start < 0 ||
-            task.start >= minutesPerDay ||
-            task.duration < 0 ||
-            task.end > minutesPerDay ||
-            (lockAnchor && task.id == anchorId && task.start != anchor!.start),
+        (task) {
+          final before = costBasis[task.id];
+          final lower = max(from, minimumStarts[task.id] ?? 0);
+          return task.start < 0 ||
+              task.start >= minutesPerDay ||
+              task.duration < 0 ||
+              task.end > minutesPerDay ||
+              (lockAnchor &&
+                  task.id == anchorId &&
+                  task.start != anchor!.start) ||
+              (before != null &&
+                  before.start != task.start &&
+                  task.start < lower);
+        },
       )) {
         return null;
       }
@@ -539,6 +567,7 @@ class Planner {
       final pair = [overlap.task, overlap.predecessor!];
       for (final (i, task) in pair.indexed) {
         if (task.timing != Timing.flexible ||
+            lockedIds.contains(task.id) ||
             (lockAnchor && task.id == anchorId)) {
           continue;
         }
@@ -547,7 +576,9 @@ class Planner {
           other.start - (task.duration == 0 ? 1 : task.duration),
           other.start + (other.duration == 0 ? 1 : other.duration),
         ]) {
+          final lower = max(from, minimumStarts[task.id] ?? 0);
           if (start < 0 ||
+              start < lower ||
               start > settledAnalysis.latestStarts[task.id]! ||
               (anchor?.id == task.id && start < anchor!.start)) {
             continue;
@@ -569,9 +600,198 @@ class Planner {
             final change = a.cost[i].compareTo(b.cost[i]);
             if (change != 0) return change;
           }
-          return a.option.title.compareTo(b.option.title);
-        });
-    return [for (final row in ranked.take(3)) row.option];
+      return a.option.title.compareTo(b.option.title);
+    });
+    final result = [for (final row in ranked.take(3)) row.option];
+    if (result.isEmpty && nextDayTasks != null) {
+      return nextDayOptions(
+        tasks,
+        analysis,
+        nextDayTasks,
+        original: original,
+        anchorId: anchorId,
+        lockAnchor: lockAnchor,
+        from: from,
+        locked: locked,
+        minimumStarts: minimumStarts,
+      );
+    }
+    return result;
+  }
+
+  /// Moves a flexible task into an empty slot on the next day when the whole
+  /// current day has no workable arrangement left.
+  List<ReplanOption> nextDayOptions(
+    List<ItineraryTask> tasks,
+    PlanAnalysis analysis,
+    List<ItineraryTask> nextDayTasks, {
+    List<ItineraryTask>? original,
+    String? anchorId,
+    bool lockAnchor = false,
+    int from = 0,
+    Set<String> locked = const {},
+    Map<String, int> minimumStarts = const {},
+    bool force = false,
+    bool energyReason = false,
+    int Function(ItineraryTask task)? preferredStart,
+    int limit = 3,
+  }) {
+    if (!force && analysis.conflicts.isEmpty && anchorId == null) {
+      return const [];
+    }
+    final byId = {for (final task in tasks) task.id: task};
+    final baseline = original == null ? null : analyze(original);
+    final nextBaseline = analyze(nextDayTasks);
+    final costBasis = original == null
+        ? byId
+        : {for (final task in original) task.id: task};
+    List<TaskConflict> pending(PlanAnalysis plan) =>
+        baseline == null ? plan.conflicts : plan.changedConflicts(baseline);
+    final pendingCurrent = pending(analysis);
+    final conflictIds = {
+      for (final issue in pendingCurrent) issue.task.id,
+      for (final issue in pendingCurrent)
+        if (issue.predecessor != null) issue.predecessor!.id,
+    };
+    final hasDependents = {
+      for (final task in tasks)
+        for (final parent in task.after) parent,
+    };
+    final lockedIds = {
+      ...locked,
+      if (from > 0)
+        for (final task in tasks)
+          if (task.start < from) task.id,
+    };
+    final candidates = [
+      for (final task in tasks)
+        if (task.timing == Timing.flexible &&
+            !lockedIds.contains(task.id) &&
+            !hasDependents.contains(task.id) &&
+            !(lockAnchor && task.id == anchorId) &&
+            !nextDayTasks.any((item) => item.id == task.id))
+          task,
+    ]..sort((a, b) {
+      final priority =
+          (conflictIds.contains(a.id) ? 0 : 1).compareTo(
+            conflictIds.contains(b.id) ? 0 : 1,
+          );
+      if (priority != 0) return priority;
+      final byStart = a.start.compareTo(b.start);
+      return byStart == 0 ? a.id.compareTo(b.id) : byStart;
+    });
+    final seen = <String>{};
+    final options = <ReplanOption>[];
+    for (final task in candidates) {
+      final currentPart = [
+        for (final item in tasks)
+          if (item.id != task.id) item,
+      ];
+      final PlanAnalysis currentAnalysis;
+      try {
+        currentAnalysis = analyze(currentPart);
+      } on FormatException {
+        continue;
+      }
+      if (pending(currentAnalysis).isNotEmpty) continue;
+      final preferred =
+          preferredStart?.call(task) ?? task.start % minutesPerDay;
+      for (final start in _nextDayStarts(
+        task.duration,
+        preferred,
+        nextDayTasks,
+      )) {
+        final nextRev = [
+          ...nextDayTasks,
+          task.reschedule(start: start, after: const [], transfer: 0),
+        ];
+        final PlanAnalysis nextAnalysis;
+        try {
+          nextAnalysis = analyze(nextRev);
+        } on FormatException {
+          continue;
+        }
+        if (nextAnalysis.changedConflicts(nextBaseline).isNotEmpty) continue;
+        final optionTasks = [
+          ...currentPart,
+          task.reschedule(
+            start: start + minutesPerDay,
+            after: const [],
+            transfer: 0,
+          ),
+        ];
+        final key = jsonEncode([
+          for (final item in optionTasks) item.toJson(),
+        ]);
+        if (!seen.add(key)) continue;
+        options.add(
+          ReplanOption(
+            '移到${clockTime(start + minutesPerDay)}',
+            energyReason
+                ? '当前时段的精力条件不合适，移到次日空余时段；固定时间和预约不变。'
+                : '当天没有可行时段，利用次日空余时间；固定时间和预约不变。',
+            List.unmodifiable(optionTasks),
+          ),
+        );
+        break;
+      }
+    }
+    options.sort((a, b) {
+      final aCost = _replanCost(costBasis, a.tasks);
+      final bCost = _replanCost(costBasis, b.tasks);
+      for (var i = 0; i < aCost.length; i++) {
+        final change = aCost[i].compareTo(bCost[i]);
+        if (change != 0) return change;
+      }
+      return a.title.compareTo(b.title);
+    });
+    return options.take(limit).toList();
+  }
+
+  List<int> _nextDayStarts(
+    int duration,
+    int preferred,
+    List<ItineraryTask> occupiedTasks,
+  ) {
+    final occupied = [
+      for (final task in occupiedTasks)
+        if (task.start >= 0 && task.start < minutesPerDay) task,
+    ]..sort((a, b) => a.start.compareTo(b.start));
+    final slots = <int>{};
+    int atLeastOne(int value) => value < 1 ? 1 : value;
+    void add(int start) {
+      if (start < 0 ||
+          start >= minutesPerDay ||
+          start + duration > minutesPerDay) {
+        return;
+      }
+      final end = start + atLeastOne(duration);
+      for (final task in occupied) {
+        final taskEnd = task.start + atLeastOne(task.duration);
+        if (start < taskEnd && task.start < end) return;
+      }
+      slots.add(start);
+    }
+
+    add(preferred);
+    add(0);
+    var cursor = 0;
+    for (final task in occupied) {
+      final taskEnd = task.start + atLeastOne(task.duration);
+      if (task.start > cursor) add(cursor);
+      if (taskEnd > cursor) cursor = taskEnd;
+      add(taskEnd);
+      add(task.start - atLeastOne(duration));
+    }
+    if (cursor < minutesPerDay) add(cursor);
+    final result = slots.toList()
+      ..sort((a, b) {
+        final distance = (a - preferred).abs().compareTo(
+          (b - preferred).abs(),
+        );
+        return distance == 0 ? a.compareTo(b) : distance;
+      });
+    return result;
   }
 
   List<int> _replanCost(

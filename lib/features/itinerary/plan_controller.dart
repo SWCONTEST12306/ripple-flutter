@@ -223,36 +223,132 @@ class PlanController extends AsyncNotifier<SavedPlan> {
     ReplanOption option,
     SavedPlan reviewedPlan, {
     String? noticeId,
-  }) => _mutate((current) {
-    if (noticeId != null && current.appliedNotices.contains(noticeId)) {
-      throw const FormatException('这条通知的方案已应用。');
+  }) async {
+    if (state.asData == null || _saving) {
+      throw const FormatException('行程正在保存或载入，请稍后再试。');
     }
-    if (jsonEncode(current.toJson()) != jsonEncode(reviewedPlan.toJson())) {
-      throw const FormatException('行程已更新，请重新查看方案。');
+    _saving = true;
+    try {
+      final repository = ref.read(planRepositoryProvider);
+      await ref.read(planWritesProvider).run(() async {
+        if (!ref.mounted) {
+          throw const FormatException('行程已更新，请重试。');
+        }
+        final current = await repository.load(day);
+        if (noticeId != null && current.appliedNotices.contains(noticeId)) {
+          throw const FormatException('这条通知的方案已应用。');
+        }
+        if (jsonEncode(current.toJson()) != jsonEncode(reviewedPlan.toJson())) {
+          throw const FormatException('行程已更新，请重新查看方案。');
+        }
+        final proposed = {for (final task in option.tasks) task.id: task};
+        if (proposed.length != option.tasks.length ||
+            proposed.length != current.tasks.length ||
+            current.tasks.any((task) {
+              final next = proposed[task.id];
+              return next == null ||
+                  next.timing != task.timing ||
+                  (task.timing == Timing.fixed &&
+                      (next.start != task.start ||
+                          next.duration != task.duration));
+            })) {
+          throw const FormatException('方案必须保留原行程和固定时间。');
+        }
+        final currentPart = [
+          for (final task in option.tasks)
+            if (task.start < minutesPerDay) task,
+        ];
+        final moved = [
+          for (final task in option.tasks)
+            if (task.start >= minutesPerDay) task,
+        ];
+        final PlanAnalysis savedAnalysis;
+        final PlanAnalysis currentAnalysis;
+        try {
+          savedAnalysis = planner.analyze(current.tasks);
+          currentAnalysis = planner.analyze(currentPart);
+        } on FormatException catch (error) {
+          throw FormatException(error.message);
+        }
+        if (currentAnalysis.changedConflicts(savedAnalysis).isNotEmpty) {
+          throw const FormatException('当天剩余行程还有新的时间冲突，请重新查看方案。');
+        }
+        final nextDay = planDay(day.add(const Duration(days: 1)));
+        SavedPlan? nextPlan;
+        if (moved.isNotEmpty) {
+          final nextRepositoryPlan = await repository.load(nextDay);
+          final usedIds = {
+            for (final task in nextRepositoryPlan.tasks) task.id,
+          };
+          final additions = <ItineraryTask>[];
+          for (final task in moved) {
+            if (task.timing != Timing.flexible) {
+              throw const FormatException('只能把可调整的行程移到第二天。');
+            }
+            var id = task.id;
+            if (usedIds.contains(id)) {
+              var suffix = 2;
+              while (usedIds.contains('$id-$suffix')) {
+                suffix++;
+              }
+              id = '$id-$suffix';
+            }
+            usedIds.add(id);
+            additions.add(
+              ItineraryTask(
+                id: id,
+                title: task.title,
+                start: task.start - minutesPerDay,
+                duration: task.duration,
+                location: task.location,
+                timing: task.timing,
+                priority: task.priority,
+                energyOverride: task.energyOverride,
+                people: task.people,
+                transfer: 0,
+                after: const [],
+              ),
+            );
+          }
+          final nextTasks = [...nextRepositoryPlan.tasks, ...additions];
+          try {
+            final nextSavedAnalysis = planner.analyze(
+              nextRepositoryPlan.tasks,
+            );
+            final nextAnalysis = planner.analyze(nextTasks);
+            if (nextAnalysis
+                .changedConflicts(nextSavedAnalysis)
+                .isNotEmpty) {
+              throw const FormatException('次日空余时间不足，请重新选择方案。');
+            }
+          } on FormatException catch (error) {
+            throw FormatException(error.message);
+          }
+          nextPlan = nextRepositoryPlan.withTasks(
+            nextTasks,
+            appliedTitle: nextRepositoryPlan.appliedTitle,
+          );
+        }
+        final next = current.withTasks(
+          currentPart,
+          appliedTitle: option.title,
+          noticeId: noticeId,
+        );
+        if (nextPlan != null) {
+          await repository.save(nextDay, nextPlan);
+        }
+        await repository.save(day, next);
+        if (ref.mounted) {
+          state = AsyncData(next);
+          if (moved.isNotEmpty) {
+            ref.invalidate(itineraryProvider(nextDay));
+          }
+        }
+      });
+    } finally {
+      _saving = false;
     }
-    final proposed = {for (final task in option.tasks) task.id: task};
-    if (proposed.length != current.tasks.length ||
-        current.tasks.any((task) {
-          final next = proposed[task.id];
-          return next == null ||
-              next.timing != task.timing ||
-              (task.timing == Timing.fixed &&
-                  (next.start != task.start || next.duration != task.duration));
-        })) {
-      throw const FormatException('方案必须保留原行程和固定时间。');
-    }
-    if (planner
-        .analyze(option.tasks)
-        .changedConflicts(planner.analyze(current.tasks))
-        .isNotEmpty) {
-      throw const FormatException('方案还有时间冲突，请重新检查。');
-    }
-    return current.withTasks(
-      option.tasks,
-      appliedTitle: option.title,
-      noticeId: noticeId,
-    );
-  });
+  }
 
   Future<void> _mutate(SavedPlan Function(SavedPlan) update) async {
     if (state.asData == null || _saving) {

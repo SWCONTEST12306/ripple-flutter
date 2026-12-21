@@ -71,6 +71,8 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
   EnergyEvaluation? _baseline;
   late bool _useEnergy = widget.energyOnly;
   bool _rerun = false;
+  List<ReplanOption> _fallback = const [];
+  List<ItineraryTask> _nextDayTasks = const [];
   bool _summarizing = false;
   final _summaries = <ReplanOption, String>{};
   final _scroll = ScrollController();
@@ -79,6 +81,38 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
   void dispose() {
     _scroll.dispose();
     super.dispose();
+  }
+
+  List<ItineraryTask> _searchRows() => [
+    for (final task in widget.plan.tasks)
+      if (widget.extended?.id == task.id)
+        widget.extended!
+      else if (task.timing == Timing.flexible &&
+          ((widget.minimumStarts[task.id] ?? task.start) > task.start ||
+              (widget.locked.contains(task.id) &&
+                  widget.minimumStarts.containsKey(task.id) &&
+                  widget.minimumStarts[task.id] != task.start)))
+        task.reschedule(start: widget.minimumStarts[task.id])
+      else
+        task,
+  ];
+
+  int _preferredNextDayStart(ItineraryTask task, EnergyProfile profile) {
+    var best = profile.wake % minutesPerDay;
+    var bestScore = double.negativeInfinity;
+    for (var start = 0; start < minutesPerDay; start += 15) {
+      if (!profile.awake(start) ||
+          (start - profile.wake) % minutesPerDay + task.duration >
+              profile.span) {
+        continue;
+      }
+      final score = profile.baseline(start);
+      if (score > bestScore) {
+        bestScore = score;
+        best = start;
+      }
+    }
+    return best;
   }
 
   Future<void> _summarize(List<ReplanOption> options) async {
@@ -130,48 +164,111 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
       _selection = null;
       _solverError = false;
       _extra = const [];
+      _fallback = const [];
       _solution = null;
       _scores.clear();
     });
     try {
+      final now = DateTime.now();
+      final today = planDay(now);
+      final from =
+          input?.from ??
+          (widget.day == today ? now.hour * 60 + now.minute : 0);
       final starts = {...widget.minimumStarts};
       final locked = {...widget.locked};
-      final rows = [
-        for (final t in widget.plan.tasks)
-          if (t.id == widget.extended?.id) widget.extended! else t,
-      ];
-      if (widget.energyOnly || widget.extended != null) {
-        final now = DateTime.now();
-        final from =
-            input?.from ??
-            (widget.day == planDay(now) ? now.hour * 60 + now.minute : 0);
-        for (final t in rows) {
-          if (t.timing != Timing.flexible || locked.contains(t.id)) continue;
-          if (t.start < from) {
-            starts[t.id] = t.start;
-            locked.add(t.id);
-          } else if ((starts[t.id] ?? 0) < from) {
-            starts[t.id] = from;
-          }
+      final rows = _searchRows();
+      for (final t in rows) {
+        if (t.timing != Timing.flexible || locked.contains(t.id)) continue;
+        if (t.start < from) {
+          starts[t.id] = t.start;
+          locked.add(t.id);
+        } else if ((starts[t.id] ?? 0) < from) {
+          starts[t.id] = from;
         }
       }
+      var nextDayTasks = const <ItineraryTask>[];
+      try {
+        final next = await ref
+            .read(planRepositoryProvider)
+            .load(planDay(widget.day.add(const Duration(days: 1))));
+        nextDayTasks = next.tasks;
+      } catch (_) {}
+      final energySearch = input == null
+          ? null
+          : EnergySearch(
+              widget.plan.tasks,
+              input,
+              minimumStarts: starts,
+              locked: locked,
+            );
+      final fullDayInput = input == null
+          ? null
+          : EnergyInput(
+              input.profile,
+              input.feedback,
+              fallback: input.fallback,
+              specific: input.specific,
+              memory: input.memory,
+            );
       final result = await compute(_solveDay, (
         solver: DayOptimizer(rows, minimumStarts: starts, locked: locked),
-        energy: input == null
-            ? null
-            : EnergySearch(
-                widget.plan.tasks,
-                input,
-                minimumStarts: starts,
-                locked: locked,
-              ),
+        energy: energySearch,
       ));
+      var fallback = const <ReplanOption>[];
+      try {
+        if (input != null &&
+            (result.time.option == null ||
+                fullDayInput!.evaluate(widget.plan.tasks).penalty > 0)) {
+          final analysis = PlanController.planner.analyze(rows);
+          final raw = PlanController.planner.nextDayOptions(
+            rows,
+            analysis,
+            nextDayTasks,
+            original: widget.plan.tasks,
+            // 精力重规划允许把已开始但尚未锁定的灵活行程延后到次日：
+            // 当前时刻之前开始的任务会被上面的 from 锁排除，
+            // 这里改用完整的一天计算候选，避免 23 点的低精力任务无解。
+            from: 0,
+            locked: widget.locked,
+            minimumStarts: starts,
+            force: true,
+            energyReason: true,
+            preferredStart: (task) =>
+                _preferredNextDayStart(task, input.profile),
+            limit: 64,
+          );
+          final fullDaySearch = EnergySearch(
+            widget.plan.tasks,
+            fullDayInput!,
+            minimumStarts: starts,
+            locked: locked,
+          );
+          final scored = [
+            for (final option in raw) fullDaySearch.score(option),
+          ]..sort((a, b) => a.compare(b, EnergyStrategy.energy));
+          fallback = [
+            for (final choice in scored.take(3)) choice.option,
+          ];
+        } else if (widget.options.isEmpty && result.time.option == null) {
+          final analysis = PlanController.planner.analyze(rows);
+          fallback = PlanController.planner.nextDayOptions(
+            rows,
+            analysis,
+            nextDayTasks,
+            original: widget.plan.tasks,
+            from: from,
+            locked: locked,
+            minimumStarts: starts,
+          );
+        }
+      } catch (_) {}
       if (mounted) {
+        final past = widget.day.isBefore(planDay(DateTime.now()));
         setState(() {
           _solution = result.time;
-          _extra = widget.day.isBefore(planDay(DateTime.now()))
-              ? const []
-              : result.alternatives;
+          _nextDayTasks = nextDayTasks;
+          _extra = past ? const [] : result.alternatives;
+          _fallback = past ? const [] : fallback;
         });
       }
     } catch (_) {
@@ -186,19 +283,15 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
     if (_working || selection == null) return;
     setState(() => _working = true);
     try {
-      if (widget.energyOnly || _extra.contains(selection)) {
-        final now = DateTime.now();
-        final today = planDay(now);
-        final cutoff = widget.day == today ? now.hour * 60 + now.minute : 0;
-        final starts = {for (final t in widget.plan.tasks) t.id: t.start};
-        if (widget.day.isBefore(today) ||
-            selection.tasks.any(
-              (t) =>
-                  t.start != starts[t.id] &&
-                  (t.start < cutoff || starts[t.id]! < cutoff),
-            )) {
-          throw const FormatException('部分行程已经开始，请返回日程重新试算。');
-        }
+      final now = DateTime.now();
+      final today = planDay(now);
+      final cutoff = widget.day == today ? now.hour * 60 + now.minute : 0;
+      final starts = {for (final t in widget.plan.tasks) t.id: t.start};
+      if (widget.day.isBefore(today) ||
+          selection.tasks.any(
+            (t) => t.start != starts[t.id] && t.start < cutoff,
+          )) {
+        throw const FormatException('部分行程已经开始，请返回日程重新试算。');
       }
       await ref
           .read(itineraryProvider(widget.day).notifier)
@@ -233,7 +326,8 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
     final auto =
         widget.energyOnly ||
         widget.extended != null ||
-        widget.minimumStarts.length > 1;
+        widget.minimumStarts.length > 1 ||
+        (widget.options.isEmpty && widget.analysis.conflicts.isNotEmpty);
     if ((auto || _rerun) && !_started && !loading) {
       _started = true;
       _rerun = false;
@@ -248,35 +342,97 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
     final optimized = _solution?.option;
     final choices = <EnergyChoice>[];
     final options = <ReplanOption>[];
+    final crossDayOptions = <ReplanOption>[];
     final canKeep = widget.energyOnly && widget.analysis.conflicts.isEmpty;
     final original = ReplanOption('保持原安排', '', widget.plan.tasks);
     final search = input == null
         ? null
         : EnergySearch(widget.plan.tasks, input);
+    final fullDaySearch = input == null
+        ? null
+        : EnergySearch(
+            widget.plan.tasks,
+            EnergyInput(
+              input.profile,
+              input.feedback,
+              fallback: input.fallback,
+              specific: input.specific,
+              memory: input.memory,
+            ),
+          );
     if (input != null) _baseline ??= input.evaluate(widget.plan.tasks);
+    final now = DateTime.now();
+    final today = planDay(now);
+    final cutoff = widget.day == today ? now.hour * 60 + now.minute : 0;
+    final originalStarts = {
+      for (final task in widget.plan.tasks) task.id: task.start,
+    };
     for (final option in [
       ?optimized,
       ...widget.options,
       if (_useEnergy) ..._extra,
+      ..._fallback,
     ]) {
+      if (widget.day == today &&
+          option.tasks.any(
+            (task) =>
+                task.start != originalStarts[task.id] && task.start < cutoff,
+          )) {
+        continue;
+      }
       if (canKeep && _samePlan(original, option)) continue;
       if (options.any((o) => _samePlan(o, option))) continue;
       options.add(option);
-      if (search != null) {
+      final crossDay = option.tasks.any(
+        (task) => task.start >= minutesPerDay,
+      );
+      if (search != null && !crossDay) {
         choices.add(_scores.putIfAbsent(option, () => search.score(option)));
+      } else if (search != null && crossDay) {
+        crossDayOptions.add(option);
       }
     }
     if (choices.isNotEmpty) {
       choices.sort((a, b) => a.compare(b, _strategy));
+      final ordered = [for (final choice in choices) choice.option];
+      for (final option in crossDayOptions) {
+        if (!ordered.any((item) => _samePlan(item, option))) {
+          ordered.add(option);
+        }
+      }
       options
         ..clear()
-        ..addAll(choices.map((c) => c.option));
+        ..addAll(ordered);
     }
+    EnergyChoice? best;
+    if (choices.isNotEmpty) best = choices.first;
+    for (final option in crossDayOptions) {
+      final choice = _scores.putIfAbsent(
+        option,
+        () => fullDaySearch!.score(option),
+      );
+      if (best == null || choice.compare(best, _strategy) < 0) best = choice;
+    }
+    final crossDayBest =
+        best != null &&
+        best.option.tasks.any((task) => task.start >= minutesPerDay);
+    final baselineChoice = crossDayBest
+        ? fullDaySearch!.score(original)
+        : search?.score(original);
     final keep =
         canKeep &&
-        (choices.isEmpty ||
-            search!.score(original).compare(choices.first, _strategy) <= 0);
+        (best == null ||
+            baselineChoice!.compare(best, _strategy) <= 0);
     final preview = _selection ?? options.firstOrNull;
+    final nextDayPreview =
+        preview != null &&
+        preview.tasks.any((task) => task.start >= minutesPerDay);
+    final otherTasks = nextDayPreview
+        ? [
+            for (final task in _nextDayTasks)
+              task.reschedule(start: task.start + minutesPerDay),
+          ]
+        : <ItineraryTask>[];
     final askFriend = options
         .map(entryChoice)
         .toSet()
@@ -326,6 +482,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                                     _rerun = _solution != null || _solverError;
                                     _started = false;
                                     _extra = const [];
+                                    _fallback = const [];
                                     _solution = null;
                                     _solverError = false;
                                   }),
@@ -380,6 +537,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                         option: preview,
                         index: options.indexOf(preview),
                         compact: _useEnergy,
+                        otherTasks: otherTasks,
                       ),
                       if (input != null) ...[
                         if (input.fallback) const Text('作息或反馈未能读取，缺失部分采用默认值。'),
@@ -388,14 +546,17 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                             '已按 ${input.memory.applied.length} 条精力习惯校准。',
                             style: theme.textTheme.bodySmall,
                           ),
-                        EnergyComparison(
-                          change: EnergyChange(
-                            _baseline!,
-                            _scores[preview]!.evaluation,
-                            preview.tasks,
+                        if (_baseline != null &&
+                            _scores[preview] != null &&
+                            !nextDayPreview)
+                          EnergyComparison(
+                            change: EnergyChange(
+                              _baseline!,
+                              _scores[preview]!.evaluation,
+                              preview.tasks,
+                            ),
+                            from: input.from,
                           ),
-                          from: input.from,
-                        ),
                       ],
                       const SizedBox(height: 6),
                       Wrap(
