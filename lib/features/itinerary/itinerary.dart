@@ -7,6 +7,9 @@ part 'day_optimizer.dart';
 part 'energy.dart';
 part 'energy_memory.dart';
 part 'energy_planning.dart';
+part 'micro_steps.dart';
+part 'micro_planning.dart';
+part 'micro_continuation.dart';
 
 const minutesPerDay = 24 * 60;
 
@@ -50,10 +53,12 @@ class ItineraryTask {
     required this.timing,
     this.priority = TaskPriority.normal,
     this.energyOverride,
+    Iterable<MicroStep> steps = const [],
     Iterable<String> people = const [],
     this.transfer = 0,
     Iterable<String> after = const [],
-  }) : people = List.unmodifiable(people),
+  }) : steps = List.unmodifiable(steps),
+       people = List.unmodifiable(people),
        after = List.unmodifiable(after);
 
   final String id;
@@ -64,6 +69,7 @@ class ItineraryTask {
   final Timing timing;
   final TaskPriority priority;
   final TaskEnergy? energyOverride;
+  final List<MicroStep> steps;
   late final TaskEnergy energy = energyOverride ?? TaskEnergy.infer(title);
   final List<String> people;
   final int transfer;
@@ -72,6 +78,7 @@ class ItineraryTask {
   int get end => start + duration;
 
   ItineraryTask reschedule({
+    List<MicroStep>? steps,
     int? start,
     int? duration,
     String? location,
@@ -86,6 +93,7 @@ class ItineraryTask {
     timing: timing,
     priority: priority,
     energyOverride: energyOverride,
+    steps: steps ?? this.steps,
     people: people,
     transfer: transfer ?? this.transfer,
     after: after ?? this.after,
@@ -100,6 +108,7 @@ class ItineraryTask {
     'timing': timing.name,
     'priority': priority.name,
     if (energyOverride != null) 'energy': energyOverride!.toJson(),
+    if (steps.isNotEmpty) 'steps': [for (final step in steps) step.toJson()],
     if (people.isNotEmpty) 'people': people,
     'transfer': transfer,
     'after': after,
@@ -113,6 +122,7 @@ class ItineraryTask {
     location: json['location'] as String,
     timing: Timing.values.byName(json['timing'] as String),
     energyOverride: TaskEnergy.tryParse(json['energy']),
+    steps: MicroStep.read(json['steps']),
     priority: TaskPriority.values.firstWhere(
       (priority) => priority.name == json['priority'],
       orElse: () => TaskPriority.normal,

@@ -90,6 +90,8 @@ class MainActivity : FlutterFragmentActivity() {
             setMethodCallHandler { call, result ->
                 if (call.method == "planSummaries") {
                     NotificationExtractor.summarizePlans(applicationContext, call, result)
+                } else if (call.method == "microSteps") {
+                    NotificationExtractor.decomposeTask(applicationContext, call, result)
                 } else if (call.method == "energy") {
                     NotificationExtractor.estimateEnergy(applicationContext, call, result)
                 } else if (call.method == "analyze") {

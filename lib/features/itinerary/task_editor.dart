@@ -14,6 +14,7 @@ import 'day_picker.dart';
 import 'energy_editor.dart';
 import 'itinerary.dart';
 import 'itinerary_graph.dart';
+import 'micro_steps_page.dart';
 import 'plan_controller.dart';
 
 class TaskDraft {
@@ -459,7 +460,10 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
     }
   }
 
-  Future<void> _change(Future<void> Function(PlanController) operation) async {
+  Future<void> _change(
+    Future<void> Function(PlanController) operation, {
+    ItineraryTask? openSteps,
+  }) async {
     if (_saving) return;
     final day = _day!;
     setState(() {
@@ -469,7 +473,16 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
     try {
       await operation(ref.read(itineraryProvider(day).notifier));
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.pop(context, day);
+        if (openSteps == null) {
+          Navigator.pop(context, day);
+        } else {
+          Navigator.of(context).pushReplacement<void, DateTime>(
+            MaterialPageRoute(
+              builder: (_) => MicroStepsPage(day: day, task: openSteps),
+            ),
+            result: day,
+          );
+        }
       }
     } on FormatException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -480,7 +493,7 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
     }
   }
 
-  void _save() {
+  void _save({bool decompose = false}) {
     if (!_form.currentState!.validate()) return;
     final start = _start;
     if (_day == null || start == null) {
@@ -500,6 +513,7 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
       timing: _timing,
       priority: _priority,
       energyOverride: _energy,
+      steps: widget.task?.steps ?? const [],
       people: _people.text
           .split(RegExp(r'[、,，;；\n]'))
           .map((name) => name.trim())
@@ -512,6 +526,7 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
       (controller) => draft == null
           ? controller.saveTask(task)
           : controller.addImportedTask(task),
+      openSteps: decompose ? task : null,
     );
   }
 
@@ -819,6 +834,7 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
   Widget build(BuildContext context) {
     final day = _day;
     final plan = day == null ? null : ref.watch(itineraryProvider(day));
+    final busy = _saving || _aiBusy || plan?.isLoading == true || plan?.hasError == true;
     final tasks = plan?.asData?.value.tasks ?? const <ItineraryTask>[];
     final otherTasks = tasks.where((task) => task.id != widget.task?.id);
     final blocked =
@@ -1069,15 +1085,14 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
                         label: const Text('重新读取这一天的行程'),
                       ),
                     FilledButton.icon(
-                      onPressed:
-                          _saving ||
-                              _aiBusy ||
-                              plan?.isLoading == true ||
-                              plan?.hasError == true
-                          ? null
-                          : _save,
+                      onPressed: busy ? null : _save,
                       icon: const Icon(Icons.check_circle_outline),
                       label: Text(_saving ? '正在保存…' : '保存行程'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: busy ? null : () => _save(decompose: true),
+                      icon: const Icon(Icons.checklist_rounded),
+                      label: const Text('保存并拆解微步'),
                     ),
                   ],
                 ),

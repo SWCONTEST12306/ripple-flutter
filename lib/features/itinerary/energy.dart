@@ -253,6 +253,7 @@ class EnergyForecast {
     List<ItineraryTask> tasks,
     Map<int, EnergyMood> feedback, {
     int assessFrom = 0,
+    Iterable<ItineraryTask> reserved = const [],
     Map<EnergyAxis, Map<int, EnergyMood>> specific = const {},
     EnergyMemory memory = const EnergyMemory(),
   }) {
@@ -318,6 +319,11 @@ class EnergyForecast {
         }
         debts[a] = debts[a].clamp(-12, 100);
       }
+    }
+    for (final task in reserved) {
+      final start = task.start.clamp(0, minutesPerDay);
+      final end = (task.start + max<int>(1, task.duration)).clamp(start, minutesPerDay);
+      free.fillRange(start, end, false);
     }
     final forecast = EnergyForecast._(values, free, work);
     for (final task in tasks) {

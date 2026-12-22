@@ -20,6 +20,12 @@ DateTime planDay(DateTime value) =>
 String planDayKey(DateTime day) =>
     planDay(day).toIso8601String().split('T').first;
 
+int microStartMinute(DateTime day, DateTime now) {
+  final today = planDay(now);
+  if (day.isBefore(today)) return minutesPerDay;
+  return day == today ? now.hour * 60 + now.minute : 0;
+}
+
 class SavedPlan {
   SavedPlan(
     Iterable<ItineraryTask> tasks, {
@@ -37,7 +43,7 @@ class SavedPlan {
     String? appliedTitle,
     String? noticeId,
   }) => SavedPlan(
-    tasks,
+    MicroPlanner.reconcile(tasks),
     appliedTitle: appliedTitle,
     appliedNotices: {...appliedNotices, ?noticeId},
   );
@@ -170,6 +176,49 @@ class PlanController extends AsyncNotifier<SavedPlan> {
       if (!current.tasks.any((item) => item.id == task.id)) task,
     ]),
   );
+
+  Future<void> saveSteps(ItineraryTask original, List<MicroStep> steps, {
+    SavedPlan? preview, Map<DateTime, SavedPlan> relatedDays = const {},
+  }) =>
+      _mutate((current) {
+        if (preview != null) {
+          if (jsonEncode(preview) != jsonEncode(current)) {
+            throw const FormatException('当天日程已变化，请重新安排微步。');
+          }
+          final now = DateTime.now();
+          final next = DateTime(day.year, day.month, day.day + 1);
+          if (steps.any((s) => s.start != null &&
+              s.start! % minutesPerDay < microStartMinute(s.tomorrow ? next : day, now))) {
+            throw const FormatException('预览中的开始时间已过，请重新安排。');
+          }
+          if (steps.any((s) => s.tomorrow) &&
+              (!relatedDays.containsKey(next) || !canContinue(current.tasks, original))) {
+            throw const FormatException('请重新核对次日安排。');
+          }
+          final outbound = carriedSteps([original.reschedule(steps: steps)]);
+          if (outbound.isNotEmpty) {
+            final occupied = [
+              ...relatedDays[next]!.tasks,
+              for (final slot in carriedSteps(current.tasks))
+                if (slot.owner.id != original.id) slot.block,
+            ];
+            for (final slot in outbound) {
+              if (slot.conflicts(occupied)) {
+                throw const FormatException('次日空档已被占用，请重新安排。');
+              }
+              occupied.add(slot.block);
+            }
+          }
+        }
+        final saved = current.tasks.where((t) => t.id == original.id).firstOrNull;
+        if (saved == null || jsonEncode(saved) != jsonEncode(original)) {
+          throw const FormatException('行程已更新，请重新打开微步拆解。');
+        }
+        return current.withTasks([
+          for (final task in current.tasks)
+            if (task.id == original.id) task.reschedule(steps: steps) else task,
+        ], appliedTitle: current.appliedTitle);
+      }, relatedDays: relatedDays);
 
   Future<void> addImportedTask(ItineraryTask task) => _mutate((current) {
     if (current.tasks.any((item) => item.id == task.id)) {
@@ -304,6 +353,7 @@ class PlanController extends AsyncNotifier<SavedPlan> {
                 timing: task.timing,
                 priority: task.priority,
                 energyOverride: task.energyOverride,
+                steps: task.steps.untimed,
                 people: task.people,
                 transfer: 0,
                 after: const [],
@@ -350,7 +400,9 @@ class PlanController extends AsyncNotifier<SavedPlan> {
     }
   }
 
-  Future<void> _mutate(SavedPlan Function(SavedPlan) update) async {
+  Future<void> _mutate(SavedPlan Function(SavedPlan) update, {
+    Map<DateTime, SavedPlan> relatedDays = const {},
+  }) async {
     if (state.asData == null || _saving) {
       throw const FormatException('行程正在保存或载入，请稍后再试。');
     }
@@ -362,6 +414,13 @@ class PlanController extends AsyncNotifier<SavedPlan> {
           throw const FormatException('行程已更新，请重试。');
         }
         final current = await repository.load(day);
+        for (final entry in relatedDays.entries) {
+          if (entry.key == day) continue;
+          final latest = await repository.load(entry.key);
+          if (jsonEncode(entry.value) != jsonEncode(latest)) {
+            throw const FormatException('相邻日期的安排已变化，请重新预览。');
+          }
+        }
         final next = update(current);
         planner.analyze(next.tasks);
         await repository.save(day, next);

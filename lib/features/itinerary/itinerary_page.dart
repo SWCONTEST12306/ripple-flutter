@@ -16,6 +16,8 @@ import '../settings/settings_page.dart';
 import 'day_picker.dart';
 import 'energy_card.dart';
 import 'itinerary.dart';
+import 'micro_steps_page.dart';
+import 'micro_review.dart';
 import 'plan_controller.dart';
 import 'relationship_view.dart';
 import 'review_page.dart';
@@ -638,16 +640,36 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
     );
   }
 
+  void _openMicroSteps(ItineraryTask task, {DateTime? source}) {
+    final day = source ?? _day;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => MicroStepsPage(day: day, task: task)),
+    );
+  }
+
   Widget _schedule(SavedPlan plan, PlanAnalysis analysis, double sideInset) {
     final theme = Theme.of(context);
-    final summaryTitle = PlanController.planner.summaryTitle(plan.tasks);
-    if (summaryTitle == null) return _empty(sideInset);
+    final previous = adjacentDay(_day, -1);
+    final prior = ref.watch(itineraryProvider(previous)).asData?.value;
+    final incoming = carriedSteps(prior?.tasks ?? const []);
+    if (plan.tasks.isEmpty && incoming.isEmpty) return _empty(sideInset);
+    final summaryTitle = PlanController.planner.summaryTitle(plan.tasks) ?? '昨日续排';
 
     final tasks = [...plan.tasks]
       ..sort((a, b) {
         final byTime = a.start.compareTo(b.start);
         return byTime != 0 ? byTime : a.id.compareTo(b.id);
       });
+    final scheduled = [
+      for (final task in tasks)
+        for (final step in task.steps)
+          if (step.start != null && !step.tomorrow)
+            (task: task, step: step, source: _day, conflict: false),
+      for (final item in incoming)
+        (task: item.owner, step: item.step.at(item.start), source: previous,
+          conflict: item.conflicts(tasks)),
+    ]..sort((a,b) => a.step.start!.compareTo(b.step.start!));
+    final headerCount = scheduled.isEmpty ? 1 : 2;
     final impacts = <String, List<TaskConflict>>{};
     for (final conflict in analysis.conflicts) {
       (impacts[conflict.task.id] ??= []).add(conflict);
@@ -761,17 +783,39 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
             child: ListView.builder(
               key: const PageStorageKey('itinerary-timeline'),
               padding: EdgeInsets.fromLTRB(sideInset, 0, sideInset, 88),
-              itemCount: tasks.length + 1,
+              itemCount: tasks.length + headerCount,
               itemBuilder: (_, row) {
                 if (row == 0) {
                   return EnergyCard(
                     key: ValueKey(_day),
                     day: _day,
-                    tasks: tasks,
-                    onPlan: () => _review(plan, analysis, energyOnly: true),
+                    tasks: [...tasks, for (final item in incoming) item.block],
+                    onPlan: tasks.isEmpty ? null : () => _review(plan, analysis, energyOnly: true),
                   );
                 }
-                final index = row - 1;
+                if (row == 1 && scheduled.isNotEmpty) {
+                  final first = scheduled.first.step;
+                  final conflict = scheduled.any((entry) => entry.conflict);
+                  return ExpansionTile(
+                    key: PageStorageKey('micro-${planDayKey(_day)}'),
+                    leading: conflict ? Icon(Icons.warning_amber_rounded, color: theme.colorScheme.error)
+                        : const Icon(Icons.checklist_rounded),
+                    title: Text('微步安排 · ${scheduled.length} 步'),
+                    initiallyExpanded: tasks.isEmpty,
+                    subtitle: Text(conflict ? '续排时间有冲突，点开重新安排' : '${first.timeLabel}  ${first.title}',
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                    children: [
+                      for (final entry in scheduled)
+                        ListTile(
+                          title: Text(entry.step.title),
+                          subtitle: Text('${entry.source == previous ? '昨日续排 · ' : ''}${entry.step.timeLabel} · ${entry.task.title}${entry.conflict ? ' · 时间冲突' : ''}'),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: _working ? null : () => _openMicroSteps(entry.task, source: entry.source),
+                        ),
+                    ],
+                  );
+                }
+                final index = row - headerCount;
                 final task = tasks[index];
                 return _TimelineRow(
                   task: task,
@@ -779,6 +823,7 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
                   first: index == 0,
                   last: index == tasks.length - 1,
                   onPressed: _working ? null : () => _edit(task),
+                  onSteps: _working ? null : () => _openMicroSteps(task),
                 );
               },
             ),
@@ -886,6 +931,7 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
 
 class _TimelineRow extends StatelessWidget {
   const _TimelineRow({
+    required this.onSteps,
     required this.task,
     required this.conflicts,
     required this.first,
@@ -898,6 +944,7 @@ class _TimelineRow extends StatelessWidget {
   final bool first;
   final bool last;
   final VoidCallback? onPressed;
+  final VoidCallback? onSteps;
 
   @override
   Widget build(BuildContext context) {
@@ -907,6 +954,11 @@ class _TimelineRow extends StatelessWidget {
       if (task.location.isNotEmpty) task.location,
       if (task.duration > 0) '${task.duration} 分钟',
       if (task.timing != Timing.flexible) task.timing.label,
+      if (task.steps.isNotEmpty)
+        '微步 ${task.steps.completed}/${task.steps.length}',
+      if (task.steps.any((s) => s.tomorrow))
+        '次日续排 ${task.steps.where((s) => s.tomorrow).length} 步',
+      if (task.steps.any((s) => s.displaced)) '微步需重排',
     ].join('　');
     return CustomPaint(
       painter: _TrackPainter(
@@ -923,7 +975,16 @@ class _TimelineRow extends StatelessWidget {
             horizontal: 16,
             vertical: 4,
           ),
-          trailing: const Icon(Icons.chevron_right),
+          trailing: IconButton(
+            tooltip: '微步拆解',
+            icon: Icon(
+              task.steps.isNotEmpty && task.steps.completed == task.steps.length
+                  ? Icons.task_alt
+                  : Icons.checklist_rounded,
+              color: task.steps.isEmpty ? scheme.onSurfaceVariant : scheme.primary,
+            ),
+            onPressed: onSteps,
+          ),
           title: Wrap(
             spacing: 10,
             crossAxisAlignment: WrapCrossAlignment.center,

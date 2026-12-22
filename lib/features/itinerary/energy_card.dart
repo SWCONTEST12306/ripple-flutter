@@ -88,7 +88,7 @@ class _EnergyCardState extends ConsumerState<EnergyCard>
       return;
     }
     final minute = now.hour * 60 + now.minute;
-    final raw = EnergyForecast(profile, widget.tasks, const {});
+    final raw = EnergyForecast(profile, microWorkload(widget.tasks), const {});
     await _save(
       () => ref
           .read(energyFeedbackProvider(widget.day).notifier)
@@ -118,8 +118,9 @@ class _EnergyCardState extends ConsumerState<EnergyCard>
     final reports = log.forAxis(_axis);
     final forecast = EnergyForecast(
       profile,
-      widget.tasks,
+      microWorkload(widget.tasks),
       log.general,
+      reserved: widget.tasks,
       specific: log.specific,
       memory: memory,
       assessFrom: current ? minute : 0,
