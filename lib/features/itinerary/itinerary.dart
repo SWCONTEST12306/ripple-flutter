@@ -634,6 +634,7 @@ class Planner {
     bool force = false,
     bool energyReason = false,
     int Function(ItineraryTask task)? preferredStart,
+    EnergyProfile profile = const EnergyProfile(),
     int limit = 3,
   }) {
     if (!force && analysis.conflicts.isEmpty && anchorId == null) {
@@ -700,6 +701,7 @@ class Planner {
         task.duration,
         preferred,
         nextDayTasks,
+        profile,
       )) {
         final nextRev = [
           ...nextDayTasks,
@@ -752,6 +754,7 @@ class Planner {
     int duration,
     int preferred,
     List<ItineraryTask> occupiedTasks,
+    EnergyProfile profile,
   ) {
     final occupied = [
       for (final task in occupiedTasks)
@@ -765,6 +768,11 @@ class Planner {
           start + duration > minutesPerDay) {
         return;
       }
+      // Keep the whole task inside waking hours.
+      if (!profile.awake(start) ||
+          (start - profile.wake) % minutesPerDay + duration > profile.span) {
+        return;
+      }
       final end = start + atLeastOne(duration);
       for (final task in occupied) {
         final taskEnd = task.start + atLeastOne(task.duration);
@@ -775,6 +783,10 @@ class Planner {
 
     add(preferred);
     add(0);
+    // The closest waking slots when the preferred time falls in sleep.
+    add(profile.wake);
+    add((profile.sleep - atLeastOne(duration)) % minutesPerDay);
+    add(minutesPerDay - atLeastOne(duration));
     var cursor = 0;
     for (final task in occupied) {
       final taskEnd = task.start + atLeastOne(task.duration);

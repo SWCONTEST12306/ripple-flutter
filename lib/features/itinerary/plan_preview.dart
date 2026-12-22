@@ -95,6 +95,21 @@ String planSentence(List<ItineraryTask> tasks, ReplanOption option) {
   return '${describe(moves.first)}，另有 ${moves.length - 1} 项调整。';
 }
 
+/// Moving a task to the next day drops its links to the current day. Say so
+/// before the user confirms.
+List<String> nextDayNotices(List<ItineraryTask> tasks, ReplanOption option) {
+  final names = {for (final task in tasks) task.id: task.title};
+  return [
+    for (final (:before, :after) in planMoves(tasks, option))
+      if (after.start >= minutesPerDay &&
+          before.after.isNotEmpty &&
+          after.after.isEmpty)
+        '「${before.title}」移到次日后，会解除与'
+            '${before.after.map((id) => '「${names[id] ?? '前置行程'}」').join('、')}的前后关系'
+            '${before.transfer > 0 ? '，并清除 ${before.transfer} 分钟转场时间' : ''}。',
+  ];
+}
+
 /// A horizontal timeline keeps every task on one row while comparing before
 /// and after. The morph only plays when switching from before to after.
 class PlanPreview extends StatefulWidget {

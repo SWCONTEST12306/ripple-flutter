@@ -24,7 +24,7 @@
         → Dart 弹窗核对 → 勾选确认 → 按日期写入日程（复用 PlanWrites）
 ```
 
-包名 `ripple_app`（`pubspec.yaml`），Android `applicationId = com.ripple.itinerary`，版本 `0.1.7+8`。
+包名 `ripple_app`（`pubspec.yaml`），Android `applicationId = com.ripple.itinerary`，版本 `0.1.8+9`。
 
 ---
 

@@ -115,6 +115,17 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
     return best;
   }
 
+  // Sleep hours also apply when planning by time only.
+  Future<EnergyProfile> _sleepProfile() async {
+    try {
+      return await ref
+          .read(energyProfileProvider.future)
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      return const EnergyProfile();
+    }
+  }
+
   Future<void> _summarize(List<ReplanOption> options) async {
     if (_summarizing) return;
     final drafts = [
@@ -235,6 +246,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
             energyReason: true,
             preferredStart: (task) =>
                 _preferredNextDayStart(task, input.profile),
+            profile: input.profile,
             limit: 64,
           );
           final fullDaySearch = EnergySearch(
@@ -259,6 +271,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
             from: from,
             locked: locked,
             minimumStarts: starts,
+            profile: input?.profile ?? await _sleepProfile(),
           );
         }
       } catch (_) {}
@@ -539,6 +552,30 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                         compact: _useEnergy,
                         otherTasks: otherTasks,
                       ),
+                      for (final notice in nextDayNotices(
+                        widget.plan.tasks,
+                        preview,
+                      ))
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.link_off_rounded,
+                                size: 18,
+                                color: colors.tertiary,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  notice,
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       if (input != null) ...[
                         if (input.fallback) const Text('作息或反馈未能读取，缺失部分采用默认值。'),
                         if (input.memory.applied.isNotEmpty)
