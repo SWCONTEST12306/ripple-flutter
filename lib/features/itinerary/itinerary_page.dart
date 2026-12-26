@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../collaboration/connections_page.dart';
+import '../collaboration/meeting_alerts.dart';
 import '../image_schedule/image_schedule_channel.dart';
 import '../image_schedule/image_schedule_flow.dart';
 import '../notifications/notification_association.dart';
@@ -556,6 +557,8 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
         appBar: AppBar(
           toolbarHeight: 48,
           actions: [
+            if (_notificationsAvailable)
+              MeetingAlerts(plan: plan, tab: _destinationIndex),
             if (associationAlerts > 0 && _destinationIndex != 3)
               IconButton(
                 tooltip: '查看通知关联',

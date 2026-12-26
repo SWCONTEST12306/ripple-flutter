@@ -72,19 +72,74 @@ class MeetingDay {
     return !conflict(today, 0) && !conflict(previous, -minutesPerDay);
   }
 
+  bool canMove(ItineraryTask task, int now) =>
+      task.timing == Timing.flexible &&
+      task.priority != TaskPriority.high &&
+      task.duration > 0 &&
+      !task.steps.hasTimes &&
+      epochMinute(
+            DateTime(
+              day.year,
+              day.month,
+              day.day,
+              0,
+              task.start - (task.after.isEmpty ? 0 : task.transfer),
+            ),
+          ) >
+          now;
+
+  MeetingDay? shifted(Map<String, int> starts, int now) {
+    if (starts.isEmpty) return this;
+    final moved = <ItineraryTask>[];
+    final fixed = <ItineraryTask>[];
+    for (final task in today.tasks) {
+      final start = starts[task.id];
+      if (start == null) {
+        fixed.add(task);
+      } else {
+        if (!canMove(task, now) ||
+            start < 0 ||
+            start + task.duration > minutesPerDay) {
+          return null;
+        }
+        moved.add(task.reschedule(start: start));
+      }
+    }
+    if (moved.length != starts.length) return null;
+    for (final task in moved) {
+      final transfer = task.after.isEmpty ? 0 : task.transfer;
+      final minute = task.start - transfer;
+      final instant = DateTime(day.year, day.month, day.day, 0, minute);
+      final occupied = MeetingDay(day, SavedPlan(fixed), previous, profile);
+      if (minute < 0 ||
+          instant.hour * 60 + instant.minute != minute ||
+          !occupied.available(
+            epochMinute(instant),
+            task.duration + transfer,
+            now,
+          )) {
+        return null;
+      }
+      fixed.add(task);
+    }
+    if (const Planner().analyze(fixed).conflicts.isNotEmpty) return null;
+    return MeetingDay(day, SavedPlan(fixed), previous, profile);
+  }
+
   Future<void> addToPlan(
     PlanController controller,
     String round,
     String title,
     int slot,
     int duration,
-    int now,
-  ) async {
+    int now, {
+    Map<String, int> starts = const {},
+  }) async {
     final id = 'meeting-$round';
     if (today.tasks.any((t) => t.id == id)) {
       throw const FormatException('这次协同安排已加入日程。');
     }
-    if (!available(slot, duration, now)) {
+    if (shifted(starts, now)?.available(slot, duration, now) != true) {
       throw const FormatException('该时间已过或与本机安排冲突，请先检查日程。');
     }
     final start = localMinute(slot);
@@ -97,6 +152,7 @@ class MeetingDay {
         location: '',
         timing: Timing.fixed,
       ),
+      starts: starts,
       preview: today,
       previous: previous,
     );

@@ -98,17 +98,34 @@ Future<void> main(List<String> args) async {
         'revision': round['revision'],
       };
       await fails(teams(c, 'meeting', when), '团队');
+      Json score(int slot, int fit, int minutes) => {
+        'slot': slot,
+        'score': fit,
+        'energy': 72,
+        'minutes': minutes,
+      };
       await Future.wait([
         teams(a, 'availability', {
           ...meeting,
           'slots': [start, start + 30],
+          'scores': [score(start, 80, 0), score(start + 30, 87, 0)],
         }),
         teams(b, 'availability', {
           ...meeting,
           'slots': [start + 30, start + 60],
+          'scores': [score(start + 30, 74, 60), score(start + 60, 92, 0)],
         }),
       ]);
       final visible = (await teams(a, 'meeting', when))['meeting'];
+      final best = visible['ranking'].single;
+      check(
+        best['slot'] == start + 30 &&
+            best['minutes'] == 60 &&
+            best['people'] == 1 &&
+            best['score'] == 78 &&
+            visible['my_scores'].every((s) => s['minutes'] == 0),
+        'private team rating',
+      );
       check(
         visible['options'].single == start + 30 && visible['mine'].length == 2,
         'intersection',
@@ -119,8 +136,46 @@ Future<void> main(List<String> args) async {
       ]);
       final accepted = (await teams(b, 'meeting', when))['meeting'];
       check(
-        accepted['confirmed'] == start + 30 && !accepted.containsKey('mine'),
+        accepted['confirmed'] == start + 30 &&
+            accepted['my_minutes'] == 60 &&
+            !accepted.containsKey('mine'),
         'unanimous time',
+      );
+      final change = (await teams(a, 'reschedule', {
+        ...meeting,
+        'revision': accepted['revision'],
+        'begin': start,
+        'until': start + 240,
+        'offset': 0,
+        'reason': 'delay',
+        'delay': 60,
+      }))['meeting'];
+      final agenda = (await teams(b, 'agenda'))['agenda'].single;
+      check(
+        agenda['confirmed'] == start + 30 &&
+            agenda['reason'] == 'delay' &&
+            (await teams(c, 'agenda'))['agenda'].isEmpty,
+        'reserved original and private notice',
+      );
+      final next = {...meeting, 'revision': change['revision']};
+      await Future.wait([
+        for (final who in [a, b])
+          teams(who, 'availability', {
+            ...next,
+            'slots': [start + 90],
+            'scores': [score(start + 90, 82, 0)],
+          }),
+      ]);
+      await Future.wait([
+        for (final who in [a, b])
+          teams(who, 'vote', {...next, 'slot': start + 90}),
+      ]);
+      final finalSlot = (await teams(b, 'agenda'))['agenda'].single;
+      check(
+        finalSlot['confirmed'] == start + 90 &&
+            finalSlot['history'].single == start + 30 &&
+            finalSlot['reason'] == null,
+        'move after unanimous confirmation',
       );
       final done = {
         ...team,
@@ -174,6 +229,6 @@ Future<void> main(List<String> args) async {
   }
   await fails(api.call(a, 'state'), '身份');
   stdout.writeln(
-    'PASS · TLS, 3 identities, teams, availability, unanimous vote, concurrent task completion, consent, one-use race, stale actions, unlink, delete',
+    'PASS · TLS, 3 identities, teams, private ratings, adjustment cost, availability, unanimous vote, reschedule, concurrent task completion, consent, one-use race, stale actions, unlink, delete',
   );
 }

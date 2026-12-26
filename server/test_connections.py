@@ -221,6 +221,28 @@ class ConnectionsTest(unittest.TestCase):
         self.in_team(self.a, "cancel_meeting", **ref)
         self.assertIsNone(self.in_team(self.b, "meeting", **task)["meeting"])
 
+    def test_task_rename_invalidates_scores_and_votes_before_confirmation(self):
+        ref = self.start_meeting()
+        scores = [dict(slot=1980, score=88, energy=82, minutes=0)]
+        for who in (self.a, self.b):
+            self.in_team(who, "availability", **ref, slots=[1980], scores=scores)
+        self.in_team(self.a, "vote", **ref, slot=1980)
+        self.in_team(self.a, "task_edit", task=ref["task"], version=1,
+                     title="体能训练", assignees=self.participants)
+        view = self.in_team(self.b, "meeting", task=ref["task"], version=2)["meeting"]
+        self.assertEqual(view["ranking"], [])
+        self.assertEqual(view["responded"], [])
+        self.assertEqual(view["my_scores"], [])
+        self.assertEqual(view["votes"], {})
+        ref.update(version=2, revision=view["revision"])
+        self.in_team(self.b, "vote", 409, **ref, slot=1980)
+        for who in (self.a, self.b):
+            self.in_team(who, "availability", **ref, slots=[1980], scores=scores)
+        vote = self.in_team(self.b, "vote", **ref, slot=1980)["meeting"]
+        self.assertIsNone(vote["confirmed"])
+        final = self.in_team(self.a, "vote", **ref, slot=1980)["meeting"]
+        self.assertEqual(final["confirmed"], 1980)
+
     def test_round_access_and_invalidation(self):
         ref = self.start_meeting()
         task = dict(task=ref["task"], version=1)
@@ -282,6 +304,135 @@ class ConnectionsTest(unittest.TestCase):
         self.assertIsNone(result["confirmed"])
         result = self.in_team(self.a, "vote", **second, slot=2010)["meeting"]
         self.assertEqual(result["confirmed"], 2010)
+
+    def test_private_ratings_compatibility_and_vote_reset(self):
+        ref = self.start_meeting()
+        slots = [1980, 2040]
+        scores = [dict(slot=t, score=s, energy=s, minutes=0) for t, s in zip(slots, (35, 90))]
+        for bad in ([scores[0]], [scores[1]] * 2):
+            self.in_team(self.a, "availability", 409, **ref, slots=slots, scores=bad)
+        for bad in (dict(score=101), dict(minutes=-1), dict(title="私事")):
+            self.in_team(self.a, "availability", 422, **ref, slots=[1980],
+                         scores=[dict(scores[0], **bad)])
+        self.in_team(self.a, "availability", **ref, slots=slots, scores=scores)
+        legacy = self.in_team(self.b, "availability", **ref, slots=slots)["meeting"]
+        self.assertEqual(legacy["options"], slots)
+        self.assertEqual(legacy["ranking"], [])
+        self.assertEqual(legacy["my_scores"], [])
+        own = [dict(r, score=75, energy=80) for r in scores]
+        view = self.in_team(self.b, "availability", **ref, slots=slots, scores=own)["meeting"]
+        self.assertEqual(view["ranking"][0]["slot"], 2040)
+        self.assertEqual(view["ranking"][0]["energy"], 85)
+        self.assertEqual(view["my_scores"], own)
+        self.assertNotIn(self.participants[0], json.dumps(view["ranking"]))
+        ref["revision"] = view["revision"]
+        self.in_team(self.b, "vote", **ref, slot=2040)
+        scores[1]["minutes"] = 120
+        updated = self.in_team(self.a, "availability", **ref, slots=slots, scores=scores)["meeting"]
+        self.assertFalse(updated["votes"])
+        self.assertEqual(updated["ranking"][0]["people"], 1)
+        self.in_team(self.b, "vote", 409, **ref, slot=2040)
+
+    def test_rank_avoids_repeated_moves_and_drops_cancelled_costs(self):
+        first = self.start_meeting()
+        def rated(who, ref, slots, costs):
+            scores = [dict(slot=t, score=80, energy=75, minutes=c) for t,c in zip(slots,costs)]
+            return self.in_team(who, "availability", **ref, slots=slots, scores=scores)["meeting"]
+        rated(self.a, first, [1980], [90])
+        rated(self.b, first, [1980], [0])
+        self.in_team(self.b, "vote", **first, slot=1980)
+        locked = self.in_team(self.a, "vote", **first, slot=1980)["meeting"]
+        self.assertEqual(locked["my_minutes"], 90)
+        self.assertNotIn("my_scores", locked)
+        self.stop_server()
+        self.start_server()
+        second = self.new_round()
+        rated(self.a, second, [2040, 2100], [30, 0])
+        view = rated(self.b, second, [2040, 2100], [0, 30])
+        self.assertEqual(view["ranking"][0]["slot"], 2100)
+        self.assertEqual(view["ranking"][1]["fairness"], 9)
+        first["revision"] = locked["revision"]
+        self.in_team(self.a, "cancel_meeting", **first)
+        view = self.in_team(self.a, "meeting", task=second["task"], version=1)["meeting"]
+        self.assertEqual(view["ranking"][0]["slot"], 2040)
+        self.assertEqual(view["ranking"][0]["fairness"], 0)
+
+    def locked_meeting(self):
+        ref = self.start_meeting()
+        for who in (self.a, self.b):
+            self.in_team(who, "availability", **ref, slots=[1980])
+        for who in (self.a, self.b):
+            final = self.in_team(who, "vote", **ref, slot=1980)["meeting"]
+        return dict(ref, revision=final["revision"])
+
+    def test_reschedule_preserves_original_until_consensus(self):
+        ref = self.locked_meeting()
+        request = dict(ref, begin=1980, until=2220, offset=0, reason="delay", delay=60)
+        self.in_team(self.c, "reschedule", 403, **request)
+        self.in_team(self.a, "reschedule", 422, **request, notification="private")
+        moving = self.in_team(self.a, "reschedule", **request)["meeting"]
+        self.in_team(self.b, "reschedule", 409, **request)
+        self.in_team(self.b, "cancel_meeting", 409, **ref)
+        self.assertEqual(moving["original"], 1980)
+        self.assertIsNone(moving["confirmed"])
+        self.assertEqual(self.post("teams", self.c, op="agenda")["agenda"], [])
+        agenda = self.post("teams", self.b, op="agenda")["agenda"][0]
+        self.assertEqual(agenda["reason"], "delay")
+        self.assertEqual(agenda["confirmed"], 1980)
+        self.assertNotIn("slots", agenda)
+        ref["revision"] = moving["revision"]
+        self.in_team(self.b, "availability", 409, **ref, slots=[2010])
+        for who in (self.a, self.b):
+            self.in_team(who, "availability", **ref, slots=[2040])
+        self.in_team(self.a, "vote", **ref, slot=2040)
+        other = self.new_round()
+        for who in (self.a, self.b):
+            poll = self.in_team(who, "availability", **other, slots=[1980, 2040])["meeting"]
+        self.assertEqual(poll["options"], [2040])
+        self.stop_server()
+        self.start_server()
+        changed = self.in_team(self.b, "vote", **ref, slot=2040)["meeting"]
+        self.assertEqual(changed["confirmed"], 2040)
+        self.assertEqual(changed["history"], [1980])
+        self.assertNotIn("original", changed)
+        poll = self.in_team(self.b, "meeting", task=other["task"], version=1)["meeting"]
+        self.assertEqual(poll["options"], [1980])
+        self.in_team(self.a, "vote", 409, **ref, slot=2040)
+
+    def test_renaming_during_reschedule_preserves_the_original_booking(self):
+        ref = self.locked_meeting()
+        move = self.in_team(self.a, "reschedule", **ref, begin=1980, until=2220,
+                            offset=0, reason="change")["meeting"]
+        ref["revision"] = move["revision"]
+        self.in_team(self.b, "availability", **ref, slots=[2040])
+        self.in_team(self.a, "task_edit", task=ref["task"], version=1,
+                     title="练习演讲", assignees=self.participants)
+        view = self.in_team(self.b, "meeting", task=ref["task"], version=2)["meeting"]
+        self.assertEqual(view["original"], 1980)
+        self.assertFalse(view["responded"])
+        ref.update(version=2, revision=view["revision"])
+        restored = self.in_team(self.b, "cancel_meeting", **ref)["meeting"]
+        self.assertEqual(restored["confirmed"], 1980)
+
+    def test_decline_reschedule_and_deadline_change_keep_booking(self):
+        ref = self.locked_meeting()
+        move = self.in_team(self.a, "reschedule", **ref, begin=1980, until=2220,
+                            offset=0, reason="conflict")["meeting"]
+        ref["revision"] = move["revision"]
+        self.in_team(self.a, "availability", 409, **ref, slots=[1980])
+        self.in_team(self.a, "availability", **ref, slots=[2010])
+        restored = self.in_team(self.b, "cancel_meeting", **ref)["meeting"]
+        self.assertEqual(restored["confirmed"], 1980)
+        self.assertEqual(restored["history"], [])
+        ref["revision"] = restored["revision"]
+        again = self.in_team(self.a, "reschedule", **ref, begin=1980, until=2220,
+                             offset=0, reason="change")["meeting"]
+        self.assertEqual(again["responded"], [])
+        self.in_team(self.a, "task_edit", task=ref["task"], version=1, title="彩排",
+                     due="1970-01-02", assignees=self.participants)
+        after = self.in_team(self.b, "meeting", task=ref["task"], version=2)["meeting"]
+        self.assertEqual(after["confirmed"], 1980)
+        self.assertNotIn("reason", after)
 
     def test_expiry_and_rotation(self):
         code = self.post("invite", self.a)["code"]

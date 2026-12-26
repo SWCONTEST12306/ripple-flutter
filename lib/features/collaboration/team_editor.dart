@@ -178,7 +178,9 @@ class _TeamEditorState extends State<TeamEditor> {
                       const Text('移除负责人会清除该成员在这项任务中的进度。'),
                     if (widget.task != null &&
                         (widget.task!['progress'] as Json).length > 1)
-                      const Text('修改截止日期或负责人会结束本轮时间协商，已加入的个人日程将保留。'),
+                      const Text(
+                        '更换负责人会清除团队约定。修改截止日期会结束未完成的协商，已确认的时间保留，可另行发起改期。',
+                      ),
                   ] else
                     const Text('创建后你将成为队长，可以邀请已连接的伙伴加入。'),
                   const SizedBox(height: 18),

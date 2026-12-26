@@ -50,7 +50,7 @@ class Command(BaseModel):
 
 
 class ListTeams(Command):
-    op: Literal["list"]
+    op: Literal["list", "agenda"]
 
 
 class Create(Command):
@@ -139,9 +139,26 @@ class RoundCommand(MeetingCommand):
     revision: int = Field(gt=0)
 
 
+class Reschedule(RoundCommand):
+    op: Literal["reschedule"]
+    begin: int
+    until: int
+    offset: int = Field(ge=-720, le=840)
+    reason: Literal["conflict", "delay", "change", "deadline"]
+    delay: Literal[0, 15, 30, 60, 90, 120] = 0
+
+
+class SlotScore(Command):
+    slot: int
+    score: int = Field(ge=0, le=100)
+    energy: int = Field(ge=0, le=100)
+    minutes: int = Field(ge=0, le=144000)
+
+
 class Availability(RoundCommand):
     op: Literal["availability"]
     slots: list[int] = Field(max_length=48)
+    scores: list[SlotScore] = Field(default_factory=list, max_length=48)
 
 
 class Vote(RoundCommand):
@@ -155,7 +172,7 @@ class CancelMeeting(RoundCommand):
 
 TeamCommand = Annotated[
     ListTeams | Create | Reply | Manage | Invite | Remove | AddTask | EditTask | DeleteTask | Progress
-    | ReadMeeting | StartMeeting | Availability | Vote | CancelMeeting,
+    | ReadMeeting | StartMeeting | Reschedule | Availability | Vote | CancelMeeting,
     Field(discriminator="op"),
 ]
 
@@ -222,12 +239,15 @@ def detail(db, uid, team):
     """, (team,)):
         by_id[task]["progress"][member] = status
     for row in db.execute("""
-        SELECT m.task,m.confirmed,m.duration FROM meetings m JOIN tasks t ON m.task=t.id
+        SELECT m.task,m.confirmed,m.duration,r.meeting AS changing FROM meetings m
+        JOIN tasks t ON m.task=t.id LEFT JOIN reschedules r ON r.meeting=m.id
         WHERE t.team=?
     """, (team,)):
         item = by_id[row["task"]]
         if row["confirmed"] is not None or current["me"] in item["progress"]:
             item["meeting"] = {"confirmed": row["confirmed"], "duration": row["duration"]}
+            if row["changing"]:
+                item["meeting"]["changing"] = True
     result["tasks"] = tasks
     return {"detail": result}
 
@@ -274,6 +294,24 @@ def update_task(db, cmd, me, owner):
 
 def run_team(db, uid, cmd, now):
     if isinstance(cmd, ListTeams):
+        if cmd.op == "agenda":
+            agenda = rows(db, """
+                SELECT t.team,g.name AS team_name,t.id AS task,t.title,t.due,m.id,m.confirmed,m.duration,
+                       r.reason,r.delay,r.starter=member.id AS mine,
+                       EXISTS(SELECT 1 FROM replies x WHERE x.meeting=m.id AND x.member=member.id) AS replied,
+                       (SELECT group_concat(h.slot) FROM meeting_history h WHERE h.meeting=m.id) AS prior
+                FROM members member JOIN assignments a ON a.member=member.id
+                JOIN tasks t ON t.id=a.task JOIN teams g ON g.id=t.team JOIN meetings m ON m.task=t.id
+                LEFT JOIN reschedules r ON r.meeting=m.id
+                WHERE member.user=? AND member.pending IS NULL AND m.confirmed IS NOT NULL
+                  AND (m.confirmed + m.duration > ? OR r.meeting IS NOT NULL)
+                  AND EXISTS(SELECT 1 FROM assignments x WHERE x.task=t.id AND x.status<>'done')
+                ORDER BY r.meeting IS NULL,m.confirmed
+            """, uid, now // 60)
+            for item in agenda:
+                previous = item.pop("prior")
+                item["history"] = [int(t) for t in previous.split(",")] if previous else []
+            return {"agenda": agenda}
         return overview(db, uid)
     if isinstance(cmd, Create):
         check_label(cmd.name)

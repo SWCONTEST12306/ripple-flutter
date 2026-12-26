@@ -256,6 +256,7 @@ class PlanController extends AsyncNotifier<SavedPlan> {
     ItineraryTask task, {
     required SavedPlan preview,
     required SavedPlan previous,
+    Map<String, int> starts = const {},
   }) => _mutate((current) {
     if (current.tasks.any((t) => t.id == task.id)) {
       throw const FormatException('这次协同安排已加入日程。');
@@ -263,8 +264,137 @@ class PlanController extends AsyncNotifier<SavedPlan> {
     if (jsonEncode(current) != jsonEncode(preview)) {
       throw const FormatException('当天行程已变化，请重新检查空档。');
     }
-    return current.withTasks([...current.tasks, task]);
+    if (starts.isEmpty) return current.withTasks([...current.tasks, task]);
+    final updated = [
+      for (final item in current.tasks)
+        if (starts.containsKey(item.id))
+          item.reschedule(start: starts[item.id])
+        else
+          item,
+      task,
+    ];
+    final next = current.withTasks(updated);
+    if (planner.analyze(updated).conflicts.isNotEmpty ||
+        jsonEncode(next.tasks) != jsonEncode(updated)) {
+      throw const FormatException('调整会影响现有行程或微步，请重新选择。');
+    }
+    return next;
   }, relatedDays: {DateTime(day.year, day.month, day.day - 1): previous});
+
+  /// Check the original dependency graph both before sharing a proposal and
+  /// under the write lock. Search itself temporarily releases the old event.
+  static SavedPlan previewMeetingChange({
+    required String id,
+    required DateTime sourceDay,
+    required SavedPlan source,
+    required DateTime day,
+    required SavedPlan destination,
+    required int start,
+    required int duration,
+    required Map<String, int> starts,
+  }) {
+    final across = sourceDay != day;
+    final old = source.tasks.where((t) => t.id == id).firstOrNull;
+    if (old == null || !id.startsWith('meeting-')) {
+      throw const FormatException('原约定已变化。');
+    }
+    if (across &&
+        (destination.tasks.any((t) => t.id == id) ||
+            old.after.isNotEmpty ||
+            source.tasks.any((t) => t.after.contains(id)))) {
+      throw const FormatException('原约定有关联行程或目标日已存在该任务，请先核对。');
+    }
+    if (old.steps.hasTimes) throw const FormatException('请先清除原约定已排定的微步时间。');
+    final nextTasks = [
+      for (final item in destination.tasks)
+        if (item.id != id)
+          if (starts.containsKey(item.id))
+            item.reschedule(start: starts[item.id])
+          else
+            item,
+      ItineraryTask.fromJson({
+        ...old.toJson(),
+        'start': start,
+        'duration': duration,
+        'timing': Timing.fixed.name,
+      }),
+    ];
+    final next = destination.withTasks(nextTasks);
+    final affected = {id, ...starts.keys};
+    final impact = const Planner().analyze(nextTasks);
+    if (impact.conflicts.any(
+          (c) =>
+              affected.contains(c.task.id) ||
+              affected.contains(c.predecessor?.id),
+        ) ||
+        jsonEncode(next.tasks) != jsonEncode(nextTasks)) {
+      throw const FormatException('更新会影响关联行程或微步，请先检查日程。');
+    }
+    return next;
+  }
+
+  /// Apply the approved replacement under the same write queue as imports.
+  /// Never delete the source until the destination has been saved.
+  Future<void> replaceMeeting({
+    required String id,
+    required DateTime sourceDay,
+    required SavedPlan source,
+    required SavedPlan destination,
+    required SavedPlan previous,
+    required int start,
+    required int duration,
+    required Map<String, int> starts,
+  }) async {
+    if (_saving || state.asData == null) {
+      throw const FormatException('日程正在变化，请稍后再试。');
+    }
+    _saving = true;
+    try {
+      final repository = ref.read(planRepositoryProvider);
+      await ref.read(planWritesProvider).run(() async {
+        final across = sourceDay != day;
+        final prior = DateTime(day.year, day.month, day.day - 1);
+        for (final entry in [
+          (sourceDay, source),
+          (day, destination),
+          (prior, previous),
+        ]) {
+          if (jsonEncode(await repository.load(entry.$1)) !=
+              jsonEncode(entry.$2)) {
+            throw const FormatException('日程已变化，请重新预览改期。');
+          }
+        }
+        final next = previewMeetingChange(
+          id: id,
+          sourceDay: sourceDay,
+          source: source,
+          day: day,
+          destination: destination,
+          start: start,
+          duration: duration,
+          starts: starts,
+        );
+        if (!ref.mounted) throw const FormatException('请重新打开日程后重试。');
+        await repository.save(day, next);
+        if (across) {
+          try {
+            await repository.save(
+              sourceDay,
+              source.withTasks(source.tasks.where((t) => t.id != id)),
+            );
+          } catch (_) {
+            await repository.save(day, destination);
+            rethrow;
+          } finally {
+            if (ref.mounted) ref.invalidate(itineraryProvider(sourceDay));
+          }
+        }
+        if (ref.mounted) state = AsyncData(next);
+      });
+    } finally {
+      _saving = false;
+    }
+  }
 
   Future<void> addImportedTask(ItineraryTask task) => _mutate((current) {
     if (current.tasks.any((item) => item.id == task.id)) {

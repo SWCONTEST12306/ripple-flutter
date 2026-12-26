@@ -526,6 +526,8 @@ class _TeamsPageState extends State<TeamsPage> {
                 label: Text(
                   t['meeting'] == null
                       ? '协商时间'
+                      : t['meeting']['changing'] == true
+                      ? '参与改期'
                       : t['meeting']['confirmed'] == null
                       ? '参与时间协商'
                       : '查看约定时间',

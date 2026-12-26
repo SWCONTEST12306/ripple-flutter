@@ -91,7 +91,7 @@ def create_app(path: Path, clock=time.time):
         with closing(sqlite3.connect(path, timeout=5)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
-            reading = action == "state" or (action == "teams" and data.op in {"list", "detail", "meeting"})
+            reading = action == "state" or (action == "teams" and data.op in {"list", "detail", "meeting", "agenda"})
             db.execute("BEGIN" if reading else "BEGIN IMMEDIATE")
             now = int(clock())
             if action == "register":
