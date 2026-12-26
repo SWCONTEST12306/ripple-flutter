@@ -2,18 +2,33 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'energy_store.dart';
+import 'duration_memory.dart';
 import 'habit_store.dart';
 import 'itinerary.dart';
 import 'plan_controller.dart';
+import 'personal_memory_page.dart';
 
 class EnergyMemoryPage extends ConsumerStatefulWidget {
-  const EnergyMemoryPage({super.key, required this.day});
+  const EnergyMemoryPage({
+    super.key,
+    required this.day,
+    this.habitsFirst = false,
+  });
   final DateTime day;
+  final bool habitsFirst;
   @override
   ConsumerState<EnergyMemoryPage> createState() => _EnergyMemoryPageState();
 }
 
 class _EnergyMemoryPageState extends ConsumerState<EnergyMemoryPage> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
   bool _saving = false;
   Future<void> _save(LearningSettings value) async {
     if (_saving) return;
@@ -57,6 +72,9 @@ class _EnergyMemoryPageState extends ConsumerState<EnergyMemoryPage> {
           ignoreThrough: planDay(DateTime.now()),
         ),
       );
+      if (mounted && _scroll.hasClients && !widget.habitsFirst) {
+        _scroll.jumpTo(0);
+      }
     }
   }
 
@@ -67,9 +85,8 @@ class _EnergyMemoryPageState extends ConsumerState<EnergyMemoryPage> {
       await write();
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('安排习惯设置未保存，请重试。')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('安排习惯设置未保存，请重试。')));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -81,7 +98,9 @@ class _EnergyMemoryPageState extends ConsumerState<EnergyMemoryPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('清除安排习惯？'),
-        content: const Text('将删除已记录的改时和松紧偏好。日程和精力数据不受影响，清除后需要重新积累。'),
+        content: const Text(
+          '将删除改时记录、松紧反馈、手动偏好、用时记忆、人物地点和重规划选择，并关闭决策学习。日程和精力数据不受影响，清除后需要重新积累。',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -99,16 +118,13 @@ class _EnergyMemoryPageState extends ConsumerState<EnergyMemoryPage> {
     }
   }
 
-  List<Widget> _habitSection(
-    ThemeData theme,
-    AsyncValue<HabitMemory> state,
-  ) {
+  List<Widget> _habitSection(ThemeData theme, AsyncValue<HabitMemory> state) {
     final memory = state.asData?.value;
     return [
       const SizedBox(height: 24),
       Text('安排习惯', style: theme.textTheme.titleMedium),
       const SizedBox(height: 4),
-      const Text('从你主动改时和当天松紧反馈里学习，只用于调整推荐顺序。'),
+      const Text('根据改时和松紧反馈调整同成本方案的顺序，也会参考你确认的微步用时。'),
       const SizedBox(height: 6),
       if (state.hasError)
         Align(
@@ -129,25 +145,161 @@ class _EnergyMemoryPageState extends ConsumerState<EnergyMemoryPage> {
           onChanged: _saving
               ? null
               : (value) => _saveHabit(
-                  () => ref
-                      .read(habitMemoryProvider.notifier)
-                      .setEnabled(value),
+                  () =>
+                      ref.read(habitMemoryProvider.notifier).setEnabled(value),
                 ),
         ),
         if (!memory.enabled)
           const Text('已暂停。已有记录保留，重新开启后继续积累。')
         else
           ..._habitSummary(memory, theme),
+        if (memory.enabled) ...[
+          const SizedBox(height: 12),
+          _preferences(memory),
+          _durations(),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.auto_awesome_outlined),
+            title: const Text('个人记忆'),
+            subtitle: const Text('一句话记住、人物与地点、重规划选择'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _saving
+                ? null
+                : () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const PersonalMemoryPage(),
+                    ),
+                  ),
+          ),
+        ],
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton.icon(
             icon: const Icon(Icons.delete_sweep_outlined),
             label: const Text('清除安排习惯'),
-            onPressed: _saving || memory.days.isEmpty ? null : _clearHabit,
+            onPressed: _saving || memory.isEmpty ? null : _clearHabit,
           ),
         ),
       ],
     ];
+  }
+
+  Widget _preferences(HabitMemory memory) => ExpansionTile(
+    tilePadding: EdgeInsets.zero,
+    leading: const Icon(Icons.tune),
+    title: const Text('偏好时段'),
+    subtitle: Text(
+      memory.manual.isEmpty
+          ? '自动学习 · 可按活动类型指定'
+          : '已手动指定 ${memory.manual.length} 类',
+    ),
+    expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const Text('手动设置优先于学习结果，影响同成本的重规划方案和微步开始时间。选择自动即可恢复学习结果。'),
+      for (final kind in EnergyKind.values)
+        Row(
+          children: [
+            Text('${kind.label}类'),
+            const SizedBox(width: 12),
+            Expanded(
+              child: DropdownButton<String>(
+                isExpanded: true,
+                itemHeight: null,
+                value: memory.manual[kind]?.name ?? 'auto',
+                items: [
+                  const DropdownMenuItem(value: 'auto', child: Text('自动')),
+                  for (final slot in HabitSlot.values)
+                    DropdownMenuItem(
+                      value: slot.name,
+                      child: Text(
+                        '${slot.label}  ${clockTime(slot.start)}–${slot.end == minutesPerDay ? '24:00' : clockTime(slot.end)}',
+                      ),
+                    ),
+                ],
+                onChanged: _saving
+                    ? null
+                    : (value) => _saveHabit(
+                        () => ref
+                            .read(habitMemoryProvider.notifier)
+                            .setSlot(kind, HabitSlot.values.asNameMap()[value]),
+                      ),
+              ),
+            ),
+          ],
+        ),
+    ],
+  );
+
+  Widget _durations() {
+    final provider = durationHistoryProvider(widget.day);
+    final history = ref.watch(provider);
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      leading: const Icon(Icons.timer_outlined),
+      title: const Text('任务用时'),
+      subtitle: Text('近 28 天 · ${history.asData?.value.length ?? 0} 项任务'),
+      expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          '在微步中点计时图标，填写累计投入并将剩余设为 0。所有步骤都确认用时并保存后，按行程日期统计。满 3 天后，新建同名可调整行程会提示用时中位数。',
+        ),
+        if (history.hasError)
+          TextButton(
+            onPressed: () => ref.invalidate(provider),
+            child: const Text('读取失败，点此重试'),
+          )
+        else if (history.isLoading)
+          const LinearProgressIndicator()
+        else
+          for (final entry in history.requireValue.values)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(entry.title),
+              subtitle: Text(
+                [
+                  entry.suggested == null
+                      ? '再积累 ${HabitMemory.minimumDays - entry.daily.length} 天即可估时'
+                      : '${entry.daily.length} 天 · 建议 ${entry.suggested} 分钟',
+                  for (final s in entry.samples)
+                    '${s.day.month}/${s.day.day} · 实际 ${s.minutes} 分钟',
+                ].join('\n'),
+              ),
+              trailing: IconButton(
+                tooltip: '忘记这项用时',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: _saving ? null : () => _forgetDuration(entry),
+              ),
+            ),
+      ],
+    );
+  }
+
+  Future<void> _forgetDuration(DurationHistory entry) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('忘记「${entry.title}」的用时？'),
+        content: const Text('移除这里列出的用时记录，保留原日程和微步进度。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('忘记'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      await _saveHabit(
+        () => ref
+            .read(habitMemoryProvider.notifier)
+            .forgetTimings(entry.samples.map((s) => (day: s.day, id: s.id))),
+      );
+    }
   }
 
   List<Widget> _habitSummary(HabitMemory memory, ThemeData theme) {
@@ -156,7 +308,11 @@ class _EnergyMemoryPageState extends ConsumerState<EnergyMemoryPage> {
       target: widget.day,
     );
     final rows = <Widget>[
-      for (final rule in learned.slots.values)
+      for (final entry in memory.manual.entries)
+        Text('· ${entry.key.label}类优先安排在${entry.value.label}（手动设置）'),
+      for (final rule in learned.slots.values.where(
+        (r) => !memory.manual.containsKey(r.kind),
+      ))
         Text(
           '· ${rule.kind.label}类安排倾向${rule.slot.label}'
           '（近 ${HabitMemory.window} 天 ${rule.days} 天改时）',
@@ -168,7 +324,7 @@ class _EnergyMemoryPageState extends ConsumerState<EnergyMemoryPage> {
       return [
         Text(
           memory.days.isEmpty
-              ? '还没有记录。主动改时，或在日程底部反馈松紧后，会在这里总结。'
+              ? '主动改时或在日程底部反馈松紧后，会在这里总结。'
               : '已有 ${memory.days.length} 天记录，至少 ${HabitMemory.minimumDays} 天且倾向过半才会生效。',
           style: theme.textTheme.bodySmall,
         ),
@@ -187,61 +343,77 @@ class _EnergyMemoryPageState extends ConsumerState<EnergyMemoryPage> {
     final theme = Theme.of(context);
     final failed = prefs.hasError || learned.hasError;
     return Scaffold(
-      appBar: AppBar(title: const Text('精力记忆')),
+      appBar: AppBar(title: const Text('记忆中心')),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 620),
             child: ListView(
+              controller: _scroll,
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 36),
               children: [
-                if (settings != null)
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('使用习惯校准'),
-                    subtitle: const Text('根据本机反馈调整预测和排程'),
-                    value: settings.enabled,
-                    onChanged: _saving
-                        ? null
-                        : (v) => _save(settings.toggle(v)),
-                  ),
-                const SizedBox(height: 14),
-                if (failed)
-                  TextButton(
-                    onPressed: () {
-                      ref.invalidate(learningSettingsProvider);
-                      ref.invalidate(energyProfileProvider);
-                      ref.invalidate(energyMemoryProvider(widget.day));
-                    },
-                    child: const Text('记忆读取失败，点击重试'),
-                  )
-                else if (memory == null || settings == null)
-                  const LinearProgressIndicator()
-                else if (!settings.enabled)
-                  const Text('已暂停校准。原有记录会保留，今天的反馈仍会影响当日预测。')
-                else ...[
-                  _FeedbackHistory(day: widget.day, memory: memory),
-                  if (settings.ignoreThrough case final date?)
-                    Text(
-                      '只采用 ${planDayKey(date)} 之后的反馈。',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  const SizedBox(height: 20),
-                  if (memory.rules.isEmpty) ...[
-                    Text('还在了解你的作息', style: theme.textTheme.titleMedium),
-                    const SizedBox(height: 6),
-                    const Text('在「精力潮汐」选一项精力，点选当下的感受。今天的反馈从明天起参与学习。'),
-                    const SizedBox(height: 6),
-                    Text(
-                      '同一时段记录满 ${EnergyMemory.minimumDays} 天，就能开始校准。',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.primary,
+                if (widget.habitsFirst) ...[
+                  ..._habitSection(theme, habitState),
+                  const Divider(height: 32),
+                  Text('精力记忆', style: theme.textTheme.titleMedium),
+                ],
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (settings != null)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('使用习惯校准'),
+                        subtitle: const Text('根据本机反馈调整预测和排程'),
+                        value: settings.enabled,
+                        onChanged: _saving
+                            ? null
+                            : (v) => _save(settings.toggle(v)),
                       ),
-                    ),
-                  ] else ...[
-                    Text('分时段习惯', style: theme.textTheme.titleMedium),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 14),
+                    if (failed)
+                      TextButton(
+                        onPressed: () {
+                          ref.invalidate(learningSettingsProvider);
+                          ref.invalidate(energyProfileProvider);
+                          ref.invalidate(energyMemoryProvider(widget.day));
+                        },
+                        child: const Text('记忆读取失败，点击重试'),
+                      )
+                    else if (memory == null || settings == null)
+                      const LinearProgressIndicator()
+                    else if (!settings.enabled)
+                      const Text('已暂停校准。原有记录会保留，今天的反馈仍会影响当日预测。')
+                    else ...[
+                      _FeedbackHistory(day: widget.day, memory: memory),
+                      if (settings.ignoreThrough case final date?)
+                        Text(
+                          '只采用 ${planDayKey(date)} 之后的反馈。',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      const SizedBox(height: 20),
+                      if (memory.rules.isEmpty) ...[
+                        Text('还在了解你的作息', style: theme.textTheme.titleMedium),
+                        const SizedBox(height: 6),
+                        const Text('在「精力潮汐」选一项精力，点选当下的感受。今天的反馈从明天起参与学习。'),
+                        const SizedBox(height: 6),
+                        Text(
+                          '同一时段记录满 ${EnergyMemory.minimumDays} 天，就能开始校准。',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.primary,
+                          ),
+                        ),
+                      ] else ...[
+                        Text('分时段习惯', style: theme.textTheme.titleMedium),
+                        const SizedBox(height: 6),
+                      ],
+                    ],
                   ],
+                ),
+                if (memory != null &&
+                    settings != null &&
+                    settings.enabled &&
+                    !failed) ...[
                   for (final rule in memory.rules)
                     Card.filled(
                       child: ExpansionTile(
@@ -297,7 +469,7 @@ class _EnergyMemoryPageState extends ConsumerState<EnergyMemoryPage> {
                       onPressed: _saving ? null : () => _forget(settings),
                     ),
                   ),
-                ..._habitSection(theme, habitState),
+                if (!widget.habitsFirst) ..._habitSection(theme, habitState),
               ],
             ),
           ),

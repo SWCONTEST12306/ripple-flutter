@@ -10,6 +10,7 @@ class MicroStep {
     this.done = false,
     this.start,
     this.spent = 0,
+    this.confirmedTime = false,
     this.left,
     this.displaced = false,
   }) : after = List.unmodifiable(after);
@@ -22,6 +23,8 @@ class MicroStep {
   // Absolute minute relative to the checklist date, including the next day.
   final int? start;
   final int spent;
+  // A checkbox can finish a partially logged step without a final time.
+  final bool confirmedTime;
   final int? left;
   final bool displaced;
   int get remaining => done ? 0 : left ?? minutes;
@@ -42,6 +45,7 @@ class MicroStep {
     done: done,
     start: done ? null : minute,
     spent: spent,
+    confirmedTime: confirmedTime,
     left: left,
     displaced: displaced,
   );
@@ -54,6 +58,7 @@ class MicroStep {
     'done': done,
     'start': ?start,
     if (spent > 0) 'spent': spent,
+    if (confirmedTime) 'confirmedTime': true,
     'left': ?left,
     if (displaced) 'displaced': true,
   };
@@ -108,6 +113,11 @@ class MicroStep {
           energy,
           after: after.cast<int>().toSet(),
           done: done,
+          confirmedTime:
+              done &&
+              item['confirmedTime'] == true &&
+              spent is int &&
+              spent > 0,
           spent: !generated && spent is int && spent >= 0 ? spent : 0,
           left: remaining,
           displaced: !generated && !done && item['displaced'] == true,
@@ -153,6 +163,11 @@ extension MicroSteps on List<MicroStep> {
 
   int get completed => where((s) => s.done).length;
   int get totalMinutes => fold(0, (sum, s) => sum + s.minutes);
+  bool get hasActualTime =>
+      isNotEmpty &&
+      every((s) => s.done && s.confirmedTime && s.spent > 0) &&
+      spentMinutes < minutesPerDay;
+
   int get spentMinutes => fold(0, (sum, s) => sum + s.spent);
   int get remainingMinutes => fold(0, (sum, s) => sum + s.remaining);
 
@@ -177,11 +192,17 @@ extension MicroSteps on List<MicroStep> {
     return progress(
       index,
       spent: step.spent,
+      viaCheckbox: true,
       left: step.done ? step.left ?? step.minutes : 0,
     );
   }
 
-  List<MicroStep> progress(int index, {required int spent, required int left}) {
+  List<MicroStep> progress(
+    int index, {
+    required int spent,
+    required int left,
+    bool viaCheckbox = false,
+  }) {
     if (spent < 0 || left < 0 || left >= minutesPerDay) {
       throw const FormatException('请检查已投入和剩余时间。');
     }
@@ -195,6 +216,7 @@ extension MicroSteps on List<MicroStep> {
         s.energy,
         after: s.after,
         done: left == 0,
+        confirmedTime: !viaCheckbox && left == 0 && spent > 0,
         spent: spent,
         left: left == 0 ? s.left : (left == s.minutes ? null : left),
         start: left > 0 && left == s.remaining ? s.start : null,
@@ -215,6 +237,7 @@ extension MicroSteps on List<MicroStep> {
           done: s.done,
           start: s.start,
           spent: s.spent,
+          confirmedTime: s.confirmedTime,
           left: s.left,
           displaced: s.displaced,
           after: [

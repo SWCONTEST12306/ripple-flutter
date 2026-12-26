@@ -49,7 +49,8 @@ List<ItineraryTask> microWorkload(Iterable<ItineraryTask> tasks) => [
 ];
 
 class MicroPlanner {
-  const MicroPlanner();
+  const MicroPlanner({this.preferredSlots = const {}});
+  final Map<EnergyKind, HabitSlot> preferredSlots;
 
   /// All boundaries use half-open, local-day minute intervals. A flexible
   /// task can use its own block and other gaps between its dependencies.
@@ -231,6 +232,7 @@ class MicroPlanner {
         final step = steps[i];
         final energy = step.energy;
         final target = energy.requiredEnergy;
+        final preferred = preferredSlots[energy.kind];
         final minutes = step.remaining;
         final high = target >= EnergyLevel.high.target;
         // Compare the entire interval, not just the starting minute.
@@ -250,6 +252,9 @@ class MicroPlanner {
           final gap = t == cursor || runs[t - 1] == 0;
           final fit = gap && runs[t] <= minutes + 10 ? 35 : 0;
           final penalty =
+              // A soft preference, worth 15 hours of waiting.
+              // Availability, dependency order and step count still come first.
+              (preferred != null && HabitSlot.of(t) != preferred ? 180 : 0) +
               match * 10 +
               (t - cursor) ~/ 5 +
               (t % 5 == 0 || gap ? 0 : 6) -

@@ -62,6 +62,49 @@ class HabitController extends AsyncNotifier<HabitMemory> {
     ).pruned(DateTime.now()),
   );
 
-  Future<void> removeMove(DateTime day, String taskId) =>
-      _update((memory) => memory.withMove(day, taskId, null));
+  Future<void> remember(MemoryDraft draft) => _update((memory) {
+    if (!memory.enabled) throw StateError('Learning paused');
+    return draft.apply(memory);
+  });
+
+  Future<void> forgetPlace(PlaceKey key) =>
+      _update((m) => m.copyWith(personal: m.personal.setPlace(key, null)));
+
+  Future<void> enableChoices(bool enabled) => _update(
+    (m) => m.copyWith(personal: m.personal.change(learning: enabled)),
+  );
+
+  Future<void> clearChoices() => _update(
+    (m) => m.copyWith(personal: m.personal.change(choices: const {})),
+  );
+
+  Future<void> recordChoice(MoveChoice choice) => _update(
+    (m) => m.enabled && m.personal.learning
+        ? m.copyWith(personal: m.personal.record(DateTime.now(), choice))
+        : m,
+  );
+
+  Future<void> setSlot(EnergyKind kind, HabitSlot? slot) =>
+      _update((memory) => memory.setSlot(kind, slot));
+
+  Future<void> recordTiming(DateTime day, String id, bool complete) => _update((
+    memory,
+  ) {
+    final now = DateTime.now();
+    if (day.isAfter(DateTime(now.year, now.month, now.day))) return memory;
+    return memory.withTiming(day, id, memory.enabled && complete).pruned(now);
+  });
+
+  Future<void> forgetTimings(Iterable<({DateTime day, String id})> refs) =>
+      _update((memory) {
+        for (final item in refs) {
+          memory = memory.withTiming(item.day, item.id, false);
+        }
+        return memory;
+      });
+
+  Future<void> removeTask(DateTime day, String taskId) => _update(
+    (memory) =>
+        memory.withMove(day, taskId, null).withTiming(day, taskId, false),
+  );
 }

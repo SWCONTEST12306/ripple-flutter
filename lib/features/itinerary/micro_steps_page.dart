@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../settings/ai_notice.dart';
+import 'habit_store.dart';
 import 'itinerary.dart';
 import 'micro_plan_preview.dart';
 import 'micro_progress.dart';
@@ -329,6 +330,10 @@ class _MicroStepsPageState extends ConsumerState<MicroStepsPage> {
               '已投入 ${step.spent} 分钟 · 剩余 ${step.remaining} 分钟',
               style: theme.textTheme.bodySmall,
             ),
+          if (step.done &&
+              !step.confirmedTime &&
+              ref.watch(habitMemoryProvider).asData?.value.enabled == true)
+            Text('点计时图标确认实际用时', style: theme.textTheme.bodySmall),
           if (step.after.isNotEmpty)
             Text(
               '前置 · 第 ${step.after.join('、')} 步',

@@ -439,11 +439,30 @@ sequenceDiagram
 
 #### 5.3.4 轻量习惯记忆（`habit_memory.dart` / `habit_store.dart` / `habit_feedback.dart`）
 
-- 独立存储键 `ripple.habit.v1`，与精力反馈、作息、日程分开；结构为 `{enabled, days: {yyyy-MM-dd: {moves: {taskId: {kind, from, to}}, tightness}}}`。只存日期、任务 id、活动大类（沿用 `TaskEnergy.kind`）、起止分钟和松紧反馈，不存标题正文，不联网。`HabitMemory.pruned` 随写入保留最近 28 天。关闭开关停止记录与影响；清除只清 habit 数据。
+- 独立存储键 `ripple.habit.v1`，与精力反馈、作息、日程分开；基础字段为 `{enabled, days: {yyyy-MM-dd: {moves: {taskId: {kind, from, to}}, tightness}}}`。基础字段存日期、任务 id、活动大类（沿用 `TaskEnergy.kind`）、起止分钟和松紧反馈，不存标题正文，不联网。`HabitMemory.pruned` 随写入保留最近 28 天。关闭开关停止记录与影响；清除只清 habit 数据。
 - 采样：只有 `TaskEditor` 保存已有行程（`saveTask(..., userReschedule: true)`）才可能记样本；要求起止时段不同、任务保持可调整、类别未变、离开的原时段在保存后的日程里仍可行、新日程与该任务无冲突，否则不记。每（日、任务）只留一条，`from` 保留首次起点，改回原起点即撤销样本；删除任务同时删样本。`applyOption`、通知导入、图片导入、演示按钮和草稿导入都不记。
 - 学习（`HabitMemory.learn`，窗口为 `min(today, target)` 往前 28 天，含端点）：按类别对改时的目标时段投票，同类别同日目标不一致则该日不投票；至少 3 个有效投票日且某时段严格过半才生效。松紧按日单独计，至少 3 天且「有点紧」严格过半才 `preferSpace`；宽松不偏向加任务。
 - 留白量 `habitRestGap`：清醒时段内、被任务或必要转场（`after` 非空且 `transfer > 0`）隔开的内部空闲分钟总和；起床到首项、末项到入睡不计，睡眠不计；任务越出清醒时段返回 `null`，此类候选不会因习惯获得提升。
 - 排序（`rankOptionsWithHabit`）：仅对 `ReviewPage` 时间模式下候选列表中、与原始第一名 `_replanCost` 成本向量完全相同的同档候选做次级排序（不生成候选、不重跑求解、不修改候选内容）。先按留白（`preferSpace` 时）再按类别时段匹配数，平手保持原顺序；只有最终第一名变化才返回一句真实原因（空档未严格增加不会用留白理由）。`DayOptimizer` 全日优化 / 精力重规划与跨日方案不参与该次级排序。
+
+#### 5.3.5 记忆中心与用时建议
+
+Android「设置 → 记忆中心」先显示安排习惯。从精力潮汐的「精力记忆」进入时先显示所选日期的精力校准。关闭「参考安排习惯」会停止使用手动偏好、自动改时规律、松紧反馈和用时建议。精力校准有独立开关。
+
+- `ripple.habit.v1` 新增可选的 `manual`（活动大类 → 时段）和 `timed`（行程日期 → 任务 ID 列表）。旧数据缺少字段时按空记录处理。清除安排习惯会清空两者，原日程、微步进度和精力数据保留。
+- 手动时段长期生效，选择「自动」后恢复同类的学习结果。普通冲突方案排序沿用原来的成本限制和留白优先规则。微步排程只使用手动时段，按每步的活动大类匹配开始时间，未命中增加 180 分成本。可安排步数、固定时间、作息和依赖仍按原算法处理。
+- 在微步进度对话框确认正数投入且剩余为零时标记 `confirmedTime`。直接勾选、旧数据、AI 生成内容都不会标记。全部微步均确认且总计 1–1439 分钟，保存成功后才把非未来日期的行程加入索引。撤销完成、删除任务会移除对应引用。
+- `duration_memory.dart` 从今天与目标日中较早者往前看 28 天（含当天），仅按索引读取日程。按同名任务分组，忽略大小写、首尾空白并合并连续空白。按日取实际投入的中位数，再对至少 3 日的中位数取中位数并四舍五入。新建可调整行程时点「采用」只改表单时长，用户保存后才写日程。可在「任务用时」查看日期和分钟数并按任务名忘记列出的记录。测试见 [memory_v2_test.dart](test/memory_v2_test.dart)。
+
+#### 5.3.6 个人记忆 V3
+
+从「记忆中心 → 个人记忆」进入。沿用安排习惯总开关和清除操作，精力校准维持独立。新增可选的 `ripple.habit.v1.personal` 字段，缺失时按空记忆处理。手动确认的人名、地点和别名以明文保存在本机偏好存储中。记忆模块本身不请求模型。若采用后写入行程，地点就和手填地点一样参与后续的日程功能。
+
+- **一句话记住**。`MemoryDraft.parse` 使用本机中文句式匹配，先显示结构化结果和被替换的旧值，确认后写入。原句不保存。“我喜欢晚上编程”会提示适用于所有脑力类活动，沿用 V2 时段偏好，可改回自动。
+- **人物与地点**。用户主动查找后，读取昨天起往前 28 个日历日的日程。忽略看展示例、未填地点、多人同行和同一人同日存在多个不同地点的样本。某地点至少有 3 个有效日期且占比超过一半，才显示建议。点「记住」后生效。手动新建时，空地点按单个参与人完整匹配，已填地点按别名完整匹配。点「填入地点」才改表单。忘记关联会保留原日程，以后重新查找可能再次出现。
+- **重规划选择**。默认关闭。普通冲突预览中，仅当同一项可调整行程有成本相同、方向相反的纯改时选项，确认写入日程成功后才记录方向。按确认日期去重，每日保留最后一次有效选择，只存日期和方向。在最近 28 天内至少有 3 天记录且一个方向占比达到三分之二时，若原有成本、留白和时段排序仍打平，则优先展示符合方向的同一行程方案。精力模式、全日优化和跨日变动不参与。可单独暂停学习、查看和清空选择记录。
+
+实现见 [personal_memory.dart](lib/features/itinerary/personal_memory.dart) 和 [personal_memory_page.dart](lib/features/itinerary/personal_memory_page.dart)，测试见 [memory_v3_test.dart](test/memory_v3_test.dart)。
 
 ### 5.4 图片识别日程（Kotlin OCR → AI → Dart 确认）
 
@@ -520,7 +539,7 @@ Dart 侧封装位置：`NotificationInbox`、`NotificationModel`、`Notification
 | SharedPreferences | `ripple.plan.v2.<yyyy-MM-dd>` | 当天 `SavedPlan` JSON（tasks/appliedTitle/appliedNotices） | 每天一个 key |
 | SharedPreferences | `ripple.plan.v1` + `ripple.plan.legacyDay` | 旧版无日期计划；首次读取归入当天 | 一次性迁移 |
 | SharedPreferences | `ripple.energy.learning.v3` | 精力习惯校准开关/停用/重学截止日 | 单 key |
-| SharedPreferences | `ripple.habit.v1` | 主动改时样本（日期/任务 id/类别/起止分钟）与当天松紧反馈；不含标题 | 写入时剪枝到最近 28 天 |
+| SharedPreferences | `ripple.habit.v1` | 改时、松紧、时段、用时索引、确认的人名与地点、重规划选择 | 主动记忆长期保留，统计样本按 28 天窗口使用 |
 | SharedPreferences | `ripple.notice.links.v1` | 事件 id → `[day, taskId]` 或 `null`（已忽略） | 最多 800 条 |
 | SharedPreferences | `ripple.notice.pending.v1` | 待复核 `PendingAddition[]` | 随复核/删除清理（写入侧未设上限） |
 | SharedPreferences | `ripple.notice.imported.v1` / `ripple.notice.reminders.v1` | 已导入 id / 已提醒 key | 最多 800 条 |

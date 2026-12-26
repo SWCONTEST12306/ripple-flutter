@@ -133,6 +133,8 @@ class HabitPreference {
     this.okDays = 0,
     this.looseDays = 0,
     this.preferSpace = false,
+    this.direction,
+    this.manual = const {},
   });
 
   final Map<EnergyKind, HabitSlotRule> slots;
@@ -142,16 +144,70 @@ class HabitPreference {
 
   /// Set only when tight feedback is the clear majority.
   final bool preferSpace;
+  final MoveChoice? direction;
+  final Map<EnergyKind, HabitSlot> manual;
 
   int get tightnessDays => tightDays + okDays + looseDays;
-  bool get active => slots.isNotEmpty || preferSpace;
-  HabitSlot? slotFor(EnergyKind kind) => slots[kind]?.slot;
+  bool get active =>
+      direction != null || manual.isNotEmpty || slots.isNotEmpty || preferSpace;
+  HabitSlot? slotFor(EnergyKind kind) => manual[kind] ?? slots[kind]?.slot;
 }
 
 /// All habit data lives in one local JSON value. Learning only ever looks at
 /// the recent [window] days; pruning keeps the same horizon on disk.
 class HabitMemory {
-  const HabitMemory({this.days = const {}, this.enabled = true});
+  const HabitMemory({
+    this.days = const {},
+    this.enabled = true,
+    this.manual = const {},
+    this.timed = const {},
+    this.personal = const PersonalMemory(),
+  });
+
+  final Map<EnergyKind, HabitSlot> manual;
+  // References only. Titles and actual times stay in the saved plan.
+  final Map<DateTime, Set<String>> timed;
+  final PersonalMemory personal;
+  bool get isEmpty =>
+      manual.isEmpty && days.isEmpty && timed.isEmpty && personal.isEmpty;
+
+  HabitMemory copyWith({
+    bool? enabled,
+    Map<DateTime, HabitDay>? days,
+    Map<EnergyKind, HabitSlot>? manual,
+    Map<DateTime, Set<String>>? timed,
+    PersonalMemory? personal,
+  }) => HabitMemory(
+    days: days ?? this.days,
+    enabled: enabled ?? this.enabled,
+    manual: manual ?? this.manual,
+    timed: timed ?? this.timed,
+    personal: personal ?? this.personal,
+  );
+
+  HabitMemory setSlot(EnergyKind kind, HabitSlot? slot) {
+    final next = {...manual};
+    if (slot == null) {
+      next.remove(kind);
+    } else {
+      next[kind] = slot;
+    }
+    return copyWith(manual: Map.unmodifiable(next));
+  }
+
+  HabitMemory withTiming(DateTime date, String id, bool include) {
+    final key = _day(date);
+    final ids = {...?timed[key]};
+    if (ids.contains(id) == include) return this;
+    if (include) {
+      ids.add(id);
+    } else {
+      ids.remove(id);
+    }
+    final next = {...timed}..remove(key);
+    if (ids.isNotEmpty) next[key] = Set.unmodifiable(ids);
+    return copyWith(timed: Map.unmodifiable(next));
+  }
 
   static const window = 28;
   static const minimumDays = 3;
@@ -174,8 +230,7 @@ class HabitMemory {
 
   DayTightness? tightnessOn(DateTime value) => day(value).tightness;
 
-  HabitMemory withEnabled(bool value) =>
-      HabitMemory(days: days, enabled: value);
+  HabitMemory withEnabled(bool value) => copyWith(enabled: value);
 
   HabitMemory withMove(DateTime value, String taskId, HabitMove? move) {
     final key = _day(value);
@@ -187,7 +242,7 @@ class HabitMemory {
     } else {
       updated[key] = next;
     }
-    return HabitMemory(days: Map.unmodifiable(updated), enabled: enabled);
+    return copyWith(days: Map.unmodifiable(updated));
   }
 
   HabitMemory withTightness(DateTime value, DayTightness? tightness) {
@@ -200,13 +255,13 @@ class HabitMemory {
     } else {
       updated[key] = next;
     }
-    return HabitMemory(days: Map.unmodifiable(updated), enabled: enabled);
+    return copyWith(days: Map.unmodifiable(updated));
   }
 
   /// Drops entries older than the 28-day horizon anchored at the latest known
   /// day (so a device date change never wipes newer test/import data).
   HabitMemory pruned(DateTime now) {
-    if (days.isEmpty) return this;
+    if (days.isEmpty && timed.isEmpty) return this;
     var latest = _day(now);
     for (final key in days.keys) {
       if (key.isAfter(latest)) latest = key;
@@ -220,8 +275,15 @@ class HabitMemory {
       for (final entry in days.entries)
         if (!entry.key.isBefore(cutoff)) entry.key: entry.value,
     };
-    if (kept.length == days.length) return this;
-    return HabitMemory(days: Map.unmodifiable(kept), enabled: enabled);
+    final actualCutoff = DateTime(now.year, now.month, now.day - window + 1);
+    final recent = {...timed}..removeWhere((d, _) => d.isBefore(actualCutoff));
+    if (kept.length == days.length && recent.length == timed.length) {
+      return this;
+    }
+    return copyWith(
+      days: Map.unmodifiable(kept),
+      timed: Map.unmodifiable(recent),
+    );
   }
 
   /// Defaults live here: 28-day window, at least 3 distinct days and a strict
@@ -280,6 +342,8 @@ class HabitMemory {
     final total = tight + ok + loose;
     return HabitPreference(
       slots: Map.unmodifiable(rules),
+      direction: personal.preference(end),
+      manual: manual,
       tightDays: tight,
       okDays: ok,
       looseDays: loose,
@@ -289,6 +353,11 @@ class HabitMemory {
 
   Map<String, dynamic> toJson() => {
     'enabled': enabled,
+    if (!personal.isEmpty) 'personal': personal.toJson(),
+    if (manual.isNotEmpty)
+      'manual': manual.map((kind, slot) => MapEntry(kind.name, slot.name)),
+    if (timed.isNotEmpty)
+      'timed': timed.map((day, ids) => MapEntry(dayKey(day), ids.toList())),
     'days': {
       for (final entry in days.entries)
         if (!entry.value.isEmpty) dayKey(entry.key): entry.value.toJson(),
@@ -313,6 +382,23 @@ class HabitMemory {
     return HabitMemory(
       days: Map.unmodifiable(days),
       enabled: json['enabled'] != false,
+      personal: PersonalMemory.read(json['personal']),
+      manual: Map.unmodifiable({
+        if (json['manual'] case final Map entries)
+          for (final kind in EnergyKind.values)
+            kind: ?HabitSlot.values.asNameMap()[entries[kind.name]],
+      }),
+      timed: Map.unmodifiable({
+        if (json['timed'] case final Map records)
+          for (final entry in records.entries)
+            if (entry.key is String && entry.value is List)
+              if (DateTime.tryParse(entry.key as String) case final date?)
+                _day(date): Set<String>.unmodifiable(
+                  (entry.value as List).whereType<String>().where(
+                    (id) => id.isNotEmpty,
+                  ),
+                ),
+      }),
     );
   }
 }
@@ -482,10 +568,9 @@ HabitRanking rankOptionsWithHabit({
     if (gaps[option] != null) {
       for (final task in option.tasks) {
         if (task.timing != Timing.flexible) continue;
-        final rule = preference.slots[task.energy.kind];
-        if (rule == null) continue;
-        if (HabitSlot.of(task.start) == rule.slot) {
-          counts[rule.kind] = (counts[rule.kind] ?? 0) + 1;
+        final kind = task.energy.kind;
+        if (HabitSlot.of(task.start) == preference.slotFor(kind)) {
+          counts[kind] = (counts[kind] ?? 0) + 1;
           total++;
         }
       }
@@ -509,6 +594,29 @@ HabitRanking rankOptionsWithHabit({
       if (slot != 0) return slot;
       return a.compareTo(b);
     });
+  // Exchange only two directions of the very same move after the
+  // established ranking. Unrelated alternatives keep their positions.
+  var usedDirection = false;
+  if (preference.direction != null) {
+    final first = options[ordered.first];
+    for (int i = 1; i < ordered.length; i++) {
+      final other = options[ordered[i]];
+      if (gaps[first] == null ||
+          gaps[other] == null ||
+          spaceOf(first) != spaceOf(other) ||
+          alignedTotal[first] != alignedTotal[other]) {
+        continue;
+      }
+      if (comparableChoice(original, [first, other], other) ==
+          preference.direction) {
+        final index = ordered.first;
+        ordered[0] = ordered[i];
+        ordered[i] = index;
+        usedDirection = true;
+        break;
+      }
+    }
+  }
   final result = List<ReplanOption>.of(options);
   for (var i = 0; i < tier.length; i++) {
     result[tier[i]] = options[ordered[i]];
@@ -523,19 +631,29 @@ HabitRanking rankOptionsWithHabit({
     reason = '最近几次你觉得安排有些紧，这次多留了些休息时间。';
   } else if (alignedTotal[newWinner]! > alignedTotal[oldWinner]!) {
     final changes = <String>[];
+    final explicit = <String>[];
     for (final kind in EnergyKind.values) {
       final gain =
           (aligned[newWinner]![kind] ?? 0) - (aligned[oldWinner]![kind] ?? 0);
       if (gain > 0) {
-        final rule = preference.slots[kind]!;
-        changes.add('${kind.label}类安排改到了${rule.slot.label}');
+        final slot = preference.slotFor(kind)!;
+        if (preference.manual.containsKey(kind)) {
+          explicit.add('${kind.label}类优先安排在${slot.label}');
+        } else {
+          changes.add('${kind.label}类安排改到了${slot.label}');
+        }
       }
     }
-    if (changes.isNotEmpty) {
+    if (explicit.isNotEmpty) {
+      reason = '根据你设置的偏好，${explicit.join('、')}。';
+    } else if (changes.isNotEmpty) {
       reason = changes.length == 1
           ? '最近几次你把${changes.single}，这次优先选了更符合的时段。'
           : '最近几次你把${changes.join('、')}，这次优先选了更符合的时段。';
     }
+  }
+  if (reason == null && usedDirection) {
+    reason = '同等调整成本下，你过去更常选择${preference.direction!.label}，已优先展示这一方案。';
   }
   return HabitRanking(result, reason);
 }

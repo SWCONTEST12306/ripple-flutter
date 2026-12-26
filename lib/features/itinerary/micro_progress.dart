@@ -72,7 +72,7 @@ class _MicroProgressDialogState extends State<MicroProgressDialog> {
             const SizedBox(height: 16),
             field(left, '预计还需'),
             const SizedBox(height: 10),
-            Text(done ? '剩余为 0，将标记完成。还没做完可填写新的估时。' : '可按实际进展修改剩余用时。'),
+            Text(done ? '请核对累计投入。剩余为 0 时，标记完成并确认实际用时。' : '可按实际进展修改剩余用时。'),
           ],
         ),
       ),

@@ -292,9 +292,18 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
     }
   }
 
-  Future<void> _apply() async {
+  bool get _ordinaryReview =>
+      !_useEnergy && !_started && _solution == null && _fallback.isEmpty;
+
+  Future<void> _apply(List<ReplanOption> options) async {
     final selection = _selection;
     if (_working || selection == null) return;
+    final habits = ref.read(habitMemoryProvider).asData?.value;
+    final vote = _ordinaryReview &&
+            habits?.enabled == true &&
+            habits?.personal.learning == true
+        ? comparableChoice(widget.plan.tasks, options, selection)
+        : null;
     setState(() => _working = true);
     try {
       final now = DateTime.now();
@@ -310,6 +319,13 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
       await ref
           .read(itineraryProvider(widget.day).notifier)
           .applyOption(selection, widget.plan, noticeId: widget.noticeId);
+      if (mounted && vote != null) {
+        try {
+          await ref.read(habitMemoryProvider.notifier).recordChoice(vote);
+        } catch (_) {
+          // The schedule was already committed. A memory failure is non-fatal.
+        }
+      }
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
         Navigator.pop(context, true);
       }
@@ -443,7 +459,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
         (best == null ||
             baselineChoice!.compare(best, _strategy) <= 0);
     String? habitReason;
-    if (input == null && options.isNotEmpty) {
+    if (_ordinaryReview && options.isNotEmpty) {
       final ranked = rankOptionsWithHabit(
         options: options,
         original: widget.plan.tasks,
@@ -797,7 +813,9 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                   child: SizedBox(
                     width: double.infinity,
                     child: FilledButton(
-                      onPressed: disabled || _selection == null ? null : _apply,
+                      onPressed: disabled || _selection == null
+                          ? null
+                          : () => _apply(options),
                       child: Text(_working ? '正在应用…' : '确认并更新行程'),
                     ),
                   ),

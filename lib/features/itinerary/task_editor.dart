@@ -12,10 +12,12 @@ import '../notifications/notification_model.dart';
 import '../settings/ai_notice.dart';
 import 'day_picker.dart';
 import 'energy_editor.dart';
+import 'duration_memory.dart';
 import 'itinerary.dart';
 import 'itinerary_graph.dart';
 import 'micro_steps_page.dart';
 import 'plan_controller.dart';
+import 'personal_memory_page.dart';
 
 class TaskDraft {
   const TaskDraft({
@@ -929,6 +931,8 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
                         prefixIcon: Icon(Icons.people_outline),
                       ),
                     ),
+                    if (_canUseSentence && !_saving)
+                      PlaceHint(people: _people, location: _location),
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
                       onPressed: _saving || widget.task != null
@@ -949,6 +953,14 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
                     ),
                     const SizedBox(height: 16),
                     _minutes('时长', _duration, icon: Icons.timer_outlined),
+                    if (_canUseSentence && _timing == Timing.flexible && !_saving)
+                      ValueListenableBuilder(
+                        valueListenable: _title,
+                        builder: (context, value, _) => _DurationHint(
+                          title: value.text, day: day ?? planDay(DateTime.now()),
+                          duration: _duration,
+                        ),
+                      ),
                     const SizedBox(height: 16),
                     DropdownButtonFormField<Timing>(
                       initialValue: _timing,
@@ -1101,6 +1113,39 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _DurationHint extends ConsumerWidget {
+  const _DurationHint({required this.title, required this.day, required this.duration});
+  final String title;
+  final DateTime day;
+  final TextEditingController duration;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final key = durationKey(title);
+    if (key.isEmpty) return const SizedBox.shrink();
+    final history = ref.watch(durationHistoryProvider(day)).asData?.value[key];
+    final minutes = history?.suggested;
+    if (minutes == null || history == null) return const SizedBox.shrink();
+    return ValueListenableBuilder(
+      valueListenable: duration,
+      builder: (context, value, _) {
+        final matches = int.tryParse(value.text) == minutes;
+        return Card.filled(
+          margin: const EdgeInsets.only(top: 8),
+          child: ListTile(
+            title: Text('同名任务通常用时 $minutes 分钟'),
+            subtitle: Text('取自 ${history.daily.length} 天确认用时的中位数，同一天先取中位数。'),
+            trailing: matches ? const Icon(Icons.check) : TextButton(
+              onPressed: () => duration.text = minutes.toString(),
+              child: const Text('采用'),
+            ),
+          ),
+        );
+      },
     );
   }
 }

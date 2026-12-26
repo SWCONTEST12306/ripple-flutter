@@ -11,6 +11,7 @@ part 'micro_steps.dart';
 part 'micro_planning.dart';
 part 'micro_continuation.dart';
 part 'habit_memory.dart';
+part 'personal_memory.dart';
 
 const minutesPerDay = 24 * 60;
 

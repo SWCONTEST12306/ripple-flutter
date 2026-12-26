@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../itinerary/energy_memory_page.dart';
+import '../itinerary/plan_controller.dart';
 import '../notifications/notification_inbox.dart';
 import '../notifications/notification_inbox_page.dart';
 import '../notifications/notification_model.dart';
@@ -217,6 +219,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 8),
               ],
+              Card.filled(
+                child: ListTile(
+                  leading: const Icon(Icons.psychology_outlined),
+                  title: const Text('记忆中心'),
+                  subtitle: const Text('精力习惯、偏好时段与任务用时'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _push(EnergyMemoryPage(day: planDay(DateTime.now()), habitsFirst: true)),
+                ),
+              ),
               _section(theme, '通知'),
               Card.filled(
                 child: Column(

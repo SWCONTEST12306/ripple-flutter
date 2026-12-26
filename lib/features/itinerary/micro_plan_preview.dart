@@ -80,6 +80,15 @@ class _MicroPlanPreviewState extends ConsumerState<MicroPlanPreview> {
                   '按 ${clockTime(input.profile.wake)} 起床、${clockTime(input.profile.sleep)} 入睡的作息，避开${input.profile.nap == null ? '' : '午休、'}转场和其他安排。',
                   style: theme.textTheme.bodySmall,
                 ),
+              for (final entry in review.preferredSlots.entries)
+                if (!past &&
+                    scheduled.any(
+                      (i) => result.steps[i].energy.kind == entry.key,
+                    ))
+                  Text(
+                    '已参考偏好 · ${entry.key.label}类微步优先在${entry.value.label}开始，空档与精力也会影响安排。',
+                    style: theme.textTheme.bodySmall,
+                  ),
               if (review.canSpill)
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,

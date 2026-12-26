@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'energy_store.dart';
+import 'habit_store.dart';
 import 'itinerary.dart';
 import 'plan_controller.dart';
 
@@ -18,8 +19,10 @@ class MicroReview {
     this.energy,
     this.fallback,
     this.canSpill,
+    this.preferredSlots,
   );
   final MicroPlan result;
+  final Map<EnergyKind, HabitSlot> preferredSlots;
   final Map<DateTime, SavedPlan> days;
   final EnergyInput energy;
   final bool fallback, canSpill;
@@ -56,7 +59,13 @@ final microReviewProvider = Provider.autoDispose
         return const AsyncLoading();
       }
       final days = inputs.map((d, p) => MapEntry(d, p.requireValue));
-      final result = const MicroPlanner().continuePlan(
+      final habits = ref.watch(habitMemoryProvider);
+      if (habits.isLoading) return const AsyncLoading();
+      final memory = habits.asData?.value;
+      final preferred = memory != null && memory.enabled
+          ? memory.manual
+          : const <EnergyKind, HabitSlot>{};
+      final result = MicroPlanner(preferredSlots: preferred).continuePlan(
         owner: owner,
         today: days[day]!.tasks,
         energy: energy,
@@ -73,6 +82,7 @@ final microReviewProvider = Provider.autoDispose
           energy,
           energy.fallback || (nextEnergy?.fallback ?? false),
           canSpill,
+          preferred,
         ),
       );
     });

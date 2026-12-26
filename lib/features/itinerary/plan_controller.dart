@@ -203,8 +203,8 @@ class PlanController extends AsyncNotifier<SavedPlan> {
 
   Future<void> saveSteps(ItineraryTask original, List<MicroStep> steps, {
     SavedPlan? preview, Map<DateTime, SavedPlan> relatedDays = const {},
-  }) =>
-      _mutate((current) {
+  }) async {
+      await _mutate((current) {
         if (preview != null) {
           if (jsonEncode(preview) != jsonEncode(current)) {
             throw const FormatException('当天日程已变化，请重新安排微步。');
@@ -243,6 +243,14 @@ class PlanController extends AsyncNotifier<SavedPlan> {
             if (task.id == original.id) task.reschedule(steps: steps) else task,
         ], appliedTitle: current.appliedTitle);
       }, relatedDays: relatedDays);
+      if (!ref.mounted) return;
+      try {
+        await ref.read(habitMemoryProvider.notifier)
+            .recordTiming(day, original.id, steps.hasActualTime);
+      } catch (_) {
+        // The checklist is already saved. Learning is best effort.
+      }
+  }
 
   Future<void> addImportedTask(ItineraryTask task) => _mutate((current) {
     if (current.tasks.any((item) => item.id == task.id)) {
@@ -268,7 +276,7 @@ class PlanController extends AsyncNotifier<SavedPlan> {
     );
     if (!ref.mounted) return;
     try {
-      await ref.read(habitMemoryProvider.notifier).removeMove(day, task.id);
+      await ref.read(habitMemoryProvider.notifier).removeTask(day, task.id);
     } catch (_) {}
   }
 

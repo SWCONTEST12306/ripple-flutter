@@ -159,6 +159,7 @@ class _MicroStepEditorState extends State<MicroStepEditor> {
                   after: _parents.toList()..sort(),
                   done: _old?.done ?? false,
                   spent: _old?.spent ?? 0,
+                  confirmedTime: _old?.confirmedTime == true && _old?.title == _title,
                   left: _old?.left == null ? null : _minutes,
                 ),
               );
