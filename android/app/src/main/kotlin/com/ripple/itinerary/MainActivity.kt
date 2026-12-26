@@ -16,6 +16,7 @@ import io.flutter.plugin.common.StandardMethodCodec
 class MainActivity : FlutterFragmentActivity() {
     private var inboxChannel: MethodChannel? = null
     private var inboxEvents: EventChannel? = null
+    private var connectionsChannel: MethodChannel? = null
     private var modelChannel: MethodChannel? = null
     private var sourcesChannel: MethodChannel? = null
     private var logChannel: MethodChannel? = null
@@ -99,6 +100,7 @@ class MainActivity : FlutterFragmentActivity() {
                 } else result.notImplemented()
             }
         }
+        connectionsChannel = ConnectionIdentity.register(applicationContext, messenger)
         modelChannel = ModelSettings.register(applicationContext, messenger)
         sourcesChannel = NotificationSources.register(applicationContext, messenger)
         logChannel = DiagnosticLog.register(applicationContext, messenger)
@@ -196,6 +198,8 @@ class MainActivity : FlutterFragmentActivity() {
         analysisChannel = null
         inboxChannel?.setMethodCallHandler(null)
         inboxEvents?.setStreamHandler(null)
+        connectionsChannel?.setMethodCallHandler(null)
+        connectionsChannel = null
         modelChannel?.setMethodCallHandler(null)
         sourcesChannel?.setMethodCallHandler(null)
         logChannel?.setMethodCallHandler(null)

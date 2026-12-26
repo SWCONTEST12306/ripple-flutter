@@ -1,26 +1,14 @@
 package com.ripple.itinerary
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.AtomicFile
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMethodCodec
 import org.json.JSONObject
-import java.io.File
-import java.io.FileNotFoundException
-import java.io.IOException
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 internal object ModelSettings {
-    private const val KEY_ALIAS = "ripple.notification-model.v1"
-    private const val IV_SIZE = 12
+    private val storage = EncryptedSettings("ripple.notification-model.v1", "notification-model.enc")
 
     data class Configuration(
         val url: String,
@@ -34,7 +22,7 @@ internal object ModelSettings {
     }
 
     @Synchronized
-    fun raw(context: Context): JSONObject? = read(file(context))
+    fun raw(context: Context): JSONObject? = storage.read(context)
 
     fun register(context: Context, messenger: BinaryMessenger): MethodChannel = MethodChannel(
         messenger,
@@ -53,7 +41,6 @@ internal object ModelSettings {
 
     @Synchronized
     private fun handle(context: Context, call: MethodCall, result: MethodChannel.Result) {
-        val file = file(context)
         when (call.method) {
             "read" -> {
                 val saved = current(context)
@@ -69,7 +56,7 @@ internal object ModelSettings {
                     result.error("credential_required", null, null)
                     return
                 }
-                write(file, JSONObject(mapOf(
+                storage.write(context, JSONObject(mapOf(
                     "url" to url, "model" to model, "credential" to credential,
                 )))
                 NotificationInbox.settingsChanged(context, retryFailures = previous?.let {
@@ -78,53 +65,11 @@ internal object ModelSettings {
                 result.success(null)
             }
             "remove" -> {
-                val keyStore = keyStore()
-                keyStore.deleteEntry(KEY_ALIAS)
-                file.delete()
+                storage.remove(context)
                 NotificationInbox.settingsChanged(context)
                 result.success(null)
             }
             else -> result.notImplemented()
-        }
-    }
-
-    private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-
-    private fun file(context: Context) = AtomicFile(File(context.noBackupFilesDir, "notification-model.enc"))
-
-    private fun read(file: AtomicFile): JSONObject? {
-        val bytes = try {
-            file.readFully()
-        } catch (_: FileNotFoundException) {
-            return null
-        }
-        val key = keyStore().getKey(KEY_ALIAS, null) as SecretKey
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, IV_SIZE))
-        return JSONObject(cipher.doFinal(bytes, IV_SIZE, bytes.size - IV_SIZE).toString(Charsets.UTF_8))
-    }
-
-    private fun write(file: AtomicFile, settings: JSONObject) {
-        val key = keyStore().getKey(KEY_ALIAS, null) as? SecretKey ?: KeyGenerator
-            .getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-                init(KeyGenParameterSpec.Builder(
-                    KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .build())
-            }.generateKey()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        check(cipher.iv.size == IV_SIZE)
-        val bytes = cipher.iv + cipher.doFinal(settings.toString().toByteArray(Charsets.UTF_8))
-        val stream = file.startWrite()
-        try {
-            stream.write(bytes)
-            file.finishWrite(stream)
-        } catch (error: IOException) {
-            file.failWrite(stream)
-            throw error
         }
     }
 }

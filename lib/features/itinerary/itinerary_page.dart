@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../collaboration/connections_page.dart';
 import '../image_schedule/image_schedule_channel.dart';
 import '../image_schedule/image_schedule_flow.dart';
 import '../notifications/notification_association.dart';
@@ -555,7 +556,7 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
         appBar: AppBar(
           toolbarHeight: 48,
           actions: [
-            if (associationAlerts > 0 && _destinationIndex != 2)
+            if (associationAlerts > 0 && _destinationIndex != 3)
               IconButton(
                 tooltip: '查看通知关联',
                 onPressed: _openAssociationInbox,
@@ -565,8 +566,8 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
                 ),
               ),
           ],
-          title: _destinationIndex == 2
-              ? const Text('设置')
+          title: _destinationIndex >= 2
+              ? Text(_destinationIndex == 2 ? '协同' : '设置')
               : TextButton.icon(
                   onPressed: _working
                       ? null
@@ -603,7 +604,13 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
               selectedIcon: Icon(Icons.account_tree),
               label: '关系',
             ),
-            if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+            if (_notificationsAvailable)
+              const NavigationDestination(
+                icon: Icon(Icons.people_outline),
+                selectedIcon: Icon(Icons.people),
+                label: '协同',
+              ),
+            if (_notificationsAvailable)
               const NavigationDestination(
                 icon: Icon(Icons.settings_outlined),
                 selectedIcon: Icon(Icons.settings),
@@ -623,6 +630,7 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
                     sideInset,
                   ),
                   1 => _relationships(plan, sideInset),
+                  2 => const ConnectionsPage(),
                   _ => SettingsPage(onViewPlan: _viewPlan),
                 },
               ),
