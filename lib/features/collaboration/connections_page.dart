@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'connection_api.dart';
+import 'teams_page.dart';
 
 class IdentityStore {
   const IdentityStore();
@@ -47,6 +48,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
   String? _error, _invite;
   DateTime? _expires;
   int _revision = 0;
+  int _teamInvites = 0;
   late final Timer _poll;
   late final AppLifecycleListener _life;
 
@@ -94,6 +96,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     if (data['id'] != _me?.id) {
       throw const ConnectionFailure('服务返回了其他身份，请核对服务地址。');
     }
+    _teamInvites = data['team_invites'] ?? 0;
     _links = (data['links'] as List).cast<Json>().toList();
     final ttl = data['ttl'] as int;
     if (ttl <= 0) {
@@ -265,8 +268,8 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     final ok = await _confirm(
       local ? '重置本机身份？' : '删除协同身份？',
       local
-          ? '此设备将失去原身份的访问权限。服务器仍会保留原身份与连接。个人日程保留。'
-          : '这会从协同服务删除「${_me!.name}」及其全部邀请、申请和连接。个人日程保留。',
+          ? '此设备将失去原身份的访问权限。服务器仍保留原身份、连接和团队关系。个人日程保留。'
+          : '这会从协同服务删除「${_me!.name}」及其连接、邀请和团队成员身份。已创建的团队需先解散。共同任务归团队保留。',
       local ? '仅重置本机' : '删除身份',
     );
     if (!ok || !mounted) return;
@@ -278,6 +281,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       _invalid = _storageError = false;
       _me = null;
       _links = [];
+      _teamInvites = 0;
       _invite = null;
       _expires = null;
       _code.clear();
@@ -304,7 +308,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       const SizedBox(height: 20),
       Text('连接你的伙伴', style: theme.textTheme.headlineSmall),
       const SizedBox(height: 10),
-      const Text('两人使用同一协同服务。先创建本机身份，再通过一次性邀请码互相确认。对方只能看到昵称和协同编号。'),
+      const Text('使用同一协同服务，通过一次性邀请码连接伙伴。加入团队后，成员可见彼此的昵称、编号、共同任务和进度。'),
       const SizedBox(height: 24),
       TextField(
         controller: _name,
@@ -449,7 +453,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                           if (await _confirm(
                                 '$label · $name？',
                                 status == 'connected'
-                                    ? '双方都会从伙伴列表中移除对方。'
+                                    ? '双方的伙伴连接和待确认的团队邀请会移除。已加入的团队仍会保留。'
                                     : '这条申请将从双方的列表移除。',
                                 label,
                               ) &&
@@ -492,9 +496,31 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
           icon: const Icon(Icons.refresh),
         ),
       ),
-      Text('仅共享昵称和编号。连接后，日程、通知和个人记忆仍保留在本机。', style: theme.textTheme.bodySmall),
+      Text('伙伴可见昵称和编号，个人日程、通知和记忆保留在本机。', style: theme.textTheme.bodySmall),
       if (!_invalid) ...[
         const SizedBox(height: 18),
+        Card.filled(
+          margin: EdgeInsets.zero,
+          child: ListTile(
+            leading: const Icon(Icons.groups_outlined),
+            title: const Text('我的团队'),
+            subtitle: Text(
+              _teamInvites > 0 ? '有 $_teamInvites 条团队邀请待确认' : '邀请伙伴，分配共同任务',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _busy
+                ? null
+                : () async {
+                    await Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => TeamsPage(me: me, api: widget.api),
+                      ),
+                    );
+                    if (mounted) await _refresh();
+                  },
+          ),
+        ),
+        const SizedBox(height: 12),
         _inviteCard(theme),
         const SizedBox(height: 22),
         Text('我收到了邀请', style: theme.textTheme.titleMedium),

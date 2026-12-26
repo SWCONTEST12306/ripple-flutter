@@ -8,9 +8,14 @@ import 'package:crypto/crypto.dart';
 typedef Json = Map<String, dynamic>;
 
 class ConnectionFailure implements Exception {
-  const ConnectionFailure(this.message, {this.invalidSession = false});
+  const ConnectionFailure(
+    this.message, {
+    this.invalidSession = false,
+    this.code,
+  });
   final String message;
   final bool invalidSession;
+  final String? code;
   @override
   String toString() => message;
 }
@@ -58,6 +63,20 @@ class Identity {
 }
 
 const _messages = {
+  'round_stale': '协商已更新，请查看最新结果。',
+  'round_access': '仅多人任务的负责人可参与时间协商。',
+  'round_window': '请选择未来一年内、尚未开始的有效时段。',
+  'round_due': '协商日期不能晚于任务截止日期。',
+  'round_option': '该时段已过或不再是共同空档，请重新选择。',
+  'team_owner': '请先解散你创建的团队。',
+  'team_access': '你已离开团队，或团队已解散。',
+  'team_stale': '团队或任务已变化，请刷新后重试。',
+  'team_permission': '你没有权限执行此操作。',
+  'team_label': '名称或标题中含有不可见字符，请修改。',
+  'team_assignees': '成员已变化，请重新选择负责人。',
+  'team_partner': '请先与对方建立伙伴连接。',
+  'task_limit': '每个团队最多保留 200 项任务，请先清理已完成的任务。',
+  'member_limit': '成员和待确认邀请共计最多 32 人。',
   'session': '此身份已失效，请重置本机身份。',
   'self': '不能使用自己的邀请码。',
   'duplicate': '双方已连接或已有待处理申请。',
@@ -114,8 +133,12 @@ class ConnectionApi {
       if (data is! Json) throw const FormatException();
       if (response.statusCode != 200) {
         throw ConnectionFailure(
-          _messages[data['detail']] ?? '请求未完成，请检查输入和服务地址。',
+          _messages[data['detail']] ??
+              (response.statusCode == 404 && action == 'teams'
+                  ? '请更新并重启电脑上的协同服务，再打开团队。'
+                  : '请求未完成，请检查输入和服务地址。'),
           invalidSession: response.statusCode == 401,
+          code: data['detail'] is String ? data['detail'] : null,
         );
       }
       return data;

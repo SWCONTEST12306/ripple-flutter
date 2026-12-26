@@ -252,6 +252,20 @@ class PlanController extends AsyncNotifier<SavedPlan> {
       }
   }
 
+  Future<void> addMeeting(
+    ItineraryTask task, {
+    required SavedPlan preview,
+    required SavedPlan previous,
+  }) => _mutate((current) {
+    if (current.tasks.any((t) => t.id == task.id)) {
+      throw const FormatException('这次协同安排已加入日程。');
+    }
+    if (jsonEncode(current) != jsonEncode(preview)) {
+      throw const FormatException('当天行程已变化，请重新检查空档。');
+    }
+    return current.withTasks([...current.tasks, task]);
+  }, relatedDays: {DateTime(day.year, day.month, day.day - 1): previous});
+
   Future<void> addImportedTask(ItineraryTask task) => _mutate((current) {
     if (current.tasks.any((item) => item.id == task.id)) {
       throw const FormatException('这条通知里的安排已加入当天行程。');

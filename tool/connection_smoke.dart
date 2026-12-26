@@ -59,6 +59,94 @@ Future<void> main(List<String> args) async {
       check((await list(user)).single['status'] == 'connected', 'mutual');
     }
     await fails(send(b, await invite()), '已连接');
+    Future<Json> teams(Identity who, String op, [Json fields = const {}]) =>
+        api.call(who, 'teams', {'op': op, ...fields});
+    final created = (await teams(a, 'create', {'name': '涟漪'}))['detail'];
+    final team = {'team': created['id']};
+    try {
+      await teams(a, 'invite', {...team, 'peer': b.id});
+      await fails(teams(b, 'detail', team), '团队');
+      final invite = (await teams(b, 'list'))['teams'].single;
+      final joined = (await teams(b, 'accept', {
+        'member': invite['member'],
+      }))['detail'];
+      final task = (await teams(b, 'task_create', {
+        ...team,
+        'title': '准备答辩',
+        'assignees': [created['me'], joined['me']],
+      }))['detail']['tasks'].single;
+      final when = {...team, 'task': task['id'], 'version': task['version']};
+      final tomorrow = DateTime.now().toUtc().add(const Duration(days: 1));
+      final start =
+          DateTime.utc(
+            tomorrow.year,
+            tomorrow.month,
+            tomorrow.day,
+            10,
+          ).millisecondsSinceEpoch ~/
+          60000;
+      final round = (await teams(a, 'start_meeting', {
+        ...when,
+        'begin': start,
+        'until': start + 180,
+        'offset': 0,
+        'duration': 60,
+      }))['meeting'];
+      final meeting = {
+        ...when,
+        'meeting': round['id'],
+        'revision': round['revision'],
+      };
+      await fails(teams(c, 'meeting', when), '团队');
+      await Future.wait([
+        teams(a, 'availability', {
+          ...meeting,
+          'slots': [start, start + 30],
+        }),
+        teams(b, 'availability', {
+          ...meeting,
+          'slots': [start + 30, start + 60],
+        }),
+      ]);
+      final visible = (await teams(a, 'meeting', when))['meeting'];
+      check(
+        visible['options'].single == start + 30 && visible['mine'].length == 2,
+        'intersection',
+      );
+      await Future.wait([
+        for (final who in [a, b])
+          teams(who, 'vote', {...meeting, 'slot': start + 30}),
+      ]);
+      final accepted = (await teams(b, 'meeting', when))['meeting'];
+      check(
+        accepted['confirmed'] == start + 30 && !accepted.containsKey('mine'),
+        'unanimous time',
+      );
+      final done = {
+        ...team,
+        'task': task['id'],
+        'version': task['version'],
+        'previous': 'todo',
+        'status': 'done',
+      };
+      await fails(teams(c, 'progress', done), '团队');
+      await Future.wait([
+        teams(a, 'progress', done),
+        teams(b, 'progress', done),
+      ]);
+      final Json progress = (await teams(
+        a,
+        'detail',
+        team,
+      ))['detail']['tasks'].single['progress'];
+      check(
+        progress.length == 2 && progress.values.every((s) => s == 'done'),
+        'joint completion',
+      );
+    } finally {
+      await teams(a, 'dissolve', team);
+    }
+    check((await teams(b, 'list'))['teams'].isEmpty, 'dissolved');
     await api.call(b, 'remove', body);
     check((await list(a)).isEmpty && (await list(b)).isEmpty, 'disconnected');
     final race = await invite();
@@ -86,6 +174,6 @@ Future<void> main(List<String> args) async {
   }
   await fails(api.call(a, 'state'), '身份');
   stdout.writeln(
-    'PASS · TLS, 3 identities, consent, one-use race, stale actions, unlink, delete',
+    'PASS · TLS, 3 identities, teams, availability, unanimous vote, concurrent task completion, consent, one-use race, stale actions, unlink, delete',
   );
 }

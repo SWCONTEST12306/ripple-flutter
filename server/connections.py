@@ -13,6 +13,11 @@ import unicodedata
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+if __package__:
+    from .teams import TEAM_SCHEMA, TeamCommand, run_team
+else:
+    from teams import TEAM_SCHEMA, TeamCommand, run_team
+
 TTL = 600
 ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 SCHEMA = """
@@ -63,7 +68,7 @@ def create_app(path: Path, clock=time.time):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db:
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + TEAM_SCHEMA)
 
     attempts = defaultdict(deque)
     lock = threading.Lock()
@@ -86,7 +91,8 @@ def create_app(path: Path, clock=time.time):
         with closing(sqlite3.connect(path, timeout=5)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
-            db.execute("BEGIN" if action == "state" else "BEGIN IMMEDIATE")
+            reading = action == "state" or (action == "teams" and data.op in {"list", "detail", "meeting"})
+            db.execute("BEGIN" if reading else "BEGIN IMMEDIATE")
             now = int(clock())
             if action == "register":
                 if any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in data.name):
@@ -99,6 +105,8 @@ def create_app(path: Path, clock=time.time):
             if not auth.startswith("Bearer ") or not user:
                 raise HTTPException(401, "session")
             uid = user["id"]
+            if action == "teams":
+                return run_team(db, uid, data, now)
             if action == "invite":
                 code = "".join(secrets.choice(ALPHABET) for _ in range(10))
                 db.execute("DELETE FROM invites WHERE owner=? OR expires<=?", (uid, now))
@@ -129,6 +137,8 @@ def create_app(path: Path, clock=time.time):
                                   (data.id, uid, uid)).rowcount:
                     raise HTTPException(409, "stale")
             elif action == "delete":
+                if db.execute("SELECT 1 FROM teams WHERE owner=?", (uid,)).fetchone():
+                    raise HTTPException(409, "team_owner")
                 db.execute("DELETE FROM users WHERE id=?", (uid,))
                 return {"deleted": True}
             links = db.execute("""
@@ -139,12 +149,14 @@ def create_app(path: Path, clock=time.time):
                 WHERE l.sender=? OR l.recipient=? ORDER BY l.rowid DESC
             """, (uid, uid, uid, uid))
             invite = db.execute("SELECT expires FROM invites WHERE owner=? AND expires>?", (uid, now)).fetchone()
-            return {"id": uid, "name": user["name"], "links": [dict(row) for row in links],
+            pending = db.execute("SELECT count(*) FROM members WHERE user=? AND pending IS NOT NULL",
+                                 (uid,)).fetchone()[0]
+            return {"team_invites": pending, "id": uid, "name": user["name"], "links": [dict(row) for row in links],
                     "ttl": invite[0] - now if invite else 0}
 
     @app.middleware("http")
     async def no_cache(request: Request, call_next):
-        if int(request.headers.get("content-length", "0")) > 2048:
+        if int(request.headers.get("content-length", "0")) > (8192 if request.url.path == "/v1/teams" else 2048):
             return Response(status_code=413)
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
@@ -167,6 +179,10 @@ def create_app(path: Path, clock=time.time):
     @app.post("/v1/remove")
     def remove(link: Link, authorization: str = Header(default="")):
         return run("remove", authorization, link)
+
+    @app.post("/v1/teams")
+    def teams(command: TeamCommand, authorization: str = Header(default="")):
+        return run("teams", authorization, command)
 
     def endpoint(action):
         def handle(authorization: str = Header(default="")):
