@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'energy_store.dart';
+import 'habit_store.dart';
 import 'itinerary.dart';
 import 'plan_controller.dart';
 
@@ -59,12 +60,130 @@ class _EnergyMemoryPageState extends ConsumerState<EnergyMemoryPage> {
     }
   }
 
+  Future<void> _saveHabit(Future<void> Function() write) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await write();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('安排习惯设置未保存，请重试。')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _clearHabit() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('清除安排习惯？'),
+        content: const Text('将删除已记录的改时和松紧偏好。日程和精力数据不受影响，清除后需要重新积累。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('清除'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      await _saveHabit(() => ref.read(habitMemoryProvider.notifier).clear());
+    }
+  }
+
+  List<Widget> _habitSection(
+    ThemeData theme,
+    AsyncValue<HabitMemory> state,
+  ) {
+    final memory = state.asData?.value;
+    return [
+      const SizedBox(height: 24),
+      Text('安排习惯', style: theme.textTheme.titleMedium),
+      const SizedBox(height: 4),
+      const Text('从你主动改时和当天松紧反馈里学习，只用于调整推荐顺序。'),
+      const SizedBox(height: 6),
+      if (state.hasError)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            onPressed: () => ref.invalidate(habitMemoryProvider),
+            child: const Text('安排习惯读取失败，点击重试'),
+          ),
+        )
+      else if (memory == null)
+        const LinearProgressIndicator()
+      else ...[
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('参考安排习惯'),
+          subtitle: const Text('关闭后停止记录，也不影响推荐'),
+          value: memory.enabled,
+          onChanged: _saving
+              ? null
+              : (value) => _saveHabit(
+                  () => ref
+                      .read(habitMemoryProvider.notifier)
+                      .setEnabled(value),
+                ),
+        ),
+        if (!memory.enabled)
+          const Text('已暂停。已有记录保留，重新开启后继续积累。')
+        else
+          ..._habitSummary(memory, theme),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            icon: const Icon(Icons.delete_sweep_outlined),
+            label: const Text('清除安排习惯'),
+            onPressed: _saving || memory.days.isEmpty ? null : _clearHabit,
+          ),
+        ),
+      ],
+    ];
+  }
+
+  List<Widget> _habitSummary(HabitMemory memory, ThemeData theme) {
+    final learned = memory.learn(
+      today: planDay(DateTime.now()),
+      target: widget.day,
+    );
+    final rows = <Widget>[
+      for (final rule in learned.slots.values)
+        Text(
+          '· ${rule.kind.label}类安排倾向${rule.slot.label}'
+          '（近 ${HabitMemory.window} 天 ${rule.days} 天改时）',
+        ),
+      if (learned.preferSpace)
+        Text('· 近期常觉得安排偏紧，推荐会优先留白（${learned.tightDays} 天反馈）'),
+    ];
+    if (rows.isEmpty) {
+      return [
+        Text(
+          memory.days.isEmpty
+              ? '还没有记录。主动改时，或在日程底部反馈松紧后，会在这里总结。'
+              : '已有 ${memory.days.length} 天记录，至少 ${HabitMemory.minimumDays} 天且倾向过半才会生效。',
+          style: theme.textTheme.bodySmall,
+        ),
+      ];
+    }
+    return rows;
+  }
+
   @override
   Widget build(BuildContext context) {
     final prefs = ref.watch(learningSettingsProvider);
     final settings = prefs.asData?.value;
     final learned = ref.watch(energyMemoryProvider(widget.day));
     final memory = learned.asData?.value;
+    final habitState = ref.watch(habitMemoryProvider);
     final theme = Theme.of(context);
     final failed = prefs.hasError || learned.hasError;
     return Scaffold(
@@ -178,6 +297,7 @@ class _EnergyMemoryPageState extends ConsumerState<EnergyMemoryPage> {
                       onPressed: _saving ? null : () => _forget(settings),
                     ),
                   ),
+                ..._habitSection(theme, habitState),
               ],
             ),
           ),

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'habit_store.dart';
 import 'itinerary.dart';
 
 final planRepositoryProvider = Provider<PlanRepository>(
@@ -170,12 +171,35 @@ class PlanController extends AsyncNotifier<SavedPlan> {
     ]);
   });
 
-  Future<void> saveTask(ItineraryTask task) => _mutate(
-    (current) => current.withTasks([
-      for (final item in current.tasks) item.id == task.id ? task : item,
-      if (!current.tasks.any((item) => item.id == task.id)) task,
-    ]),
-  );
+  Future<void> saveTask(ItineraryTask task, {bool userReschedule = false}) async {
+    SavedPlan? before;
+    SavedPlan? after;
+    await _mutate((current) {
+      before = current;
+      final next = current.withTasks([
+        for (final item in current.tasks) item.id == task.id ? task : item,
+        if (!current.tasks.any((item) => item.id == task.id)) task,
+      ]);
+      after = next;
+      return next;
+    });
+    if (!userReschedule || !ref.mounted) return;
+    final savedBefore = before;
+    final savedAfter = after;
+    if (savedBefore == null || savedAfter == null) return;
+    try {
+      await ref
+          .read(habitMemoryProvider.notifier)
+          .recordReschedule(
+            day: day,
+            before: savedBefore.tasks,
+            after: savedAfter.tasks,
+            taskId: task.id,
+          );
+    } catch (_) {
+      // Habit learning is best-effort; a saved schedule must never fail for it.
+    }
+  }
 
   Future<void> saveSteps(ItineraryTask original, List<MicroStep> steps, {
     SavedPlan? preview, Map<DateTime, SavedPlan> relatedDays = const {},
@@ -227,20 +251,26 @@ class PlanController extends AsyncNotifier<SavedPlan> {
     return current.withTasks([...current.tasks, task]);
   });
 
-  Future<void> deleteTask(ItineraryTask task) => _mutate(
-    (current) => current.withTasks([
-      for (final item in current.tasks)
-        if (item.id != task.id)
-          item.reschedule(
-            after: item.after.where((id) => id != task.id).toList(),
-            transfer:
-                item.after.contains(task.id) &&
-                    item.after.every((id) => id == task.id)
-                ? 0
-                : item.transfer,
-          ),
-    ]),
-  );
+  Future<void> deleteTask(ItineraryTask task) async {
+    await _mutate(
+      (current) => current.withTasks([
+        for (final item in current.tasks)
+          if (item.id != task.id)
+            item.reschedule(
+              after: item.after.where((id) => id != task.id).toList(),
+              transfer:
+                  item.after.contains(task.id) &&
+                      item.after.every((id) => id == task.id)
+                  ? 0
+                  : item.transfer,
+            ),
+      ]),
+    );
+    if (!ref.mounted) return;
+    try {
+      await ref.read(habitMemoryProvider.notifier).removeMove(day, task.id);
+    } catch (_) {}
+  }
 
   Future<void> updateDependencies(
     SavedPlan reviewed,

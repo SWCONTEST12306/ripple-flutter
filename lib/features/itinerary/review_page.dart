@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../settings/ai_notice.dart';
 import 'energy_comparison.dart';
 import 'energy_store.dart';
+import 'habit_store.dart';
 import 'itinerary.dart';
 import 'plan_controller.dart';
 import 'plan_preview.dart';
@@ -330,6 +331,11 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final habitMemory =
+        ref.watch(habitMemoryProvider).asData?.value ?? const HabitMemory();
+    final habitProfile =
+        ref.watch(energyProfileProvider).asData?.value ??
+        const EnergyProfile();
     if (_useEnergy) {
       final loaded = ref.watch(energyInputProvider(widget.day));
       _snapshot ??= loaded;
@@ -436,6 +442,23 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
         canKeep &&
         (best == null ||
             baselineChoice!.compare(best, _strategy) <= 0);
+    String? habitReason;
+    if (input == null && options.isNotEmpty) {
+      final ranked = rankOptionsWithHabit(
+        options: options,
+        original: widget.plan.tasks,
+        preference: habitMemory.learn(
+          today: planDay(DateTime.now()),
+          target: widget.day,
+        ),
+        profile: habitProfile,
+      );
+      final next = List<ReplanOption>.of(ranked.options);
+      options
+        ..clear()
+        ..addAll(next);
+      habitReason = ranked.reason;
+    }
     final preview = _selection ?? options.firstOrNull;
     final nextDayPreview =
         preview != null &&
@@ -595,6 +618,29 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                             from: input.from,
                           ),
                       ],
+                      if (habitReason case final reason?)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.insights_rounded,
+                                size: 17,
+                                color: colors.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  reason,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: colors.primary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       const SizedBox(height: 6),
                       Wrap(
                         alignment: WrapAlignment.spaceBetween,

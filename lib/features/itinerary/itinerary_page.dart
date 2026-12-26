@@ -15,6 +15,7 @@ import '../notifications/notification_review_dialog.dart';
 import '../settings/settings_page.dart';
 import 'day_picker.dart';
 import 'energy_card.dart';
+import 'habit_feedback.dart';
 import 'itinerary.dart';
 import 'micro_steps_page.dart';
 import 'micro_review.dart';
@@ -783,7 +784,7 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
             child: ListView.builder(
               key: const PageStorageKey('itinerary-timeline'),
               padding: EdgeInsets.fromLTRB(sideInset, 0, sideInset, 88),
-              itemCount: tasks.length + headerCount,
+              itemCount: tasks.length + headerCount + 1,
               itemBuilder: (_, row) {
                 if (row == 0) {
                   return EnergyCard(
@@ -813,6 +814,15 @@ class _ItineraryPageState extends ConsumerState<ItineraryPage> {
                           onTap: _working ? null : () => _openMicroSteps(entry.task, source: entry.source),
                         ),
                     ],
+                  );
+                }
+                if (row == tasks.length + headerCount) {
+                  if (_day.isAfter(planDay(DateTime.now()))) {
+                    return const SizedBox.shrink();
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 18),
+                    child: DayTightnessCard(day: _day),
                   );
                 }
                 final index = row - headerCount;

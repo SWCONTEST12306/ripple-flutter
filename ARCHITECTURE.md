@@ -77,6 +77,9 @@ lib/
     │   ├── micro_continuation.dart     # 跨日排程、次日投影和占用检查
     │   ├── micro_review.dart           # 动态建议、预览与日程快照
     │   ├── review_page.dart            # 冲突与重规划方案对比、确认应用
+    │   ├── habit_memory.dart           # 习惯记忆：改时样本、松紧反馈、学习与同成本档次级排序
+    │   ├── habit_store.dart            # `ripple.habit.v1` 读写与 Provider
+    │   ├── habit_feedback.dart         # 日程底部「有点紧／刚刚好／比较宽松」可选反馈卡
     │   └── day_picker.dart             # 日期选择与中文标签
     ├── notifications/                  # 通知域（解析结果、匹配、影响、导入、页面）
     │   ├── notification_inbox.dart     # AndroidNotice + NotificationInbox(Dart) 通道封装
@@ -434,6 +437,14 @@ sequenceDiagram
 - `EnergyMemory.learn` 以目标日和今天中较早者为窗口右界，排除右界及以后日期。每个维度每个四小时时段先计算每日平均残差，单次残差限制在 ±35 分。若同类日期满 3 天则仅使用同类，否则用全部日期。满 3 天后以每日残差总和除以样本天数加 4，四舍五入后限制在 ±12 分。清醒时修正基线，再应用实时反馈。每个候选共用同一份记忆快照。
 - 校准开关、单条停用和重学截止日保存在 `ripple.energy.learning.v3`。规则由历史记录派生，重学保留原始反馈。精力记忆当前只服务精力曲线、试算和重规划。回归测试见 `test/energy_v3_test.dart`。
 
+#### 5.3.4 轻量习惯记忆（`habit_memory.dart` / `habit_store.dart` / `habit_feedback.dart`）
+
+- 独立存储键 `ripple.habit.v1`，与精力反馈、作息、日程分开；结构为 `{enabled, days: {yyyy-MM-dd: {moves: {taskId: {kind, from, to}}, tightness}}}`。只存日期、任务 id、活动大类（沿用 `TaskEnergy.kind`）、起止分钟和松紧反馈，不存标题正文，不联网。`HabitMemory.pruned` 随写入保留最近 28 天。关闭开关停止记录与影响；清除只清 habit 数据。
+- 采样：只有 `TaskEditor` 保存已有行程（`saveTask(..., userReschedule: true)`）才可能记样本；要求起止时段不同、任务保持可调整、类别未变、离开的原时段在保存后的日程里仍可行、新日程与该任务无冲突，否则不记。每（日、任务）只留一条，`from` 保留首次起点，改回原起点即撤销样本；删除任务同时删样本。`applyOption`、通知导入、图片导入、演示按钮和草稿导入都不记。
+- 学习（`HabitMemory.learn`，窗口为 `min(today, target)` 往前 28 天，含端点）：按类别对改时的目标时段投票，同类别同日目标不一致则该日不投票；至少 3 个有效投票日且某时段严格过半才生效。松紧按日单独计，至少 3 天且「有点紧」严格过半才 `preferSpace`；宽松不偏向加任务。
+- 留白量 `habitRestGap`：清醒时段内、被任务或必要转场（`after` 非空且 `transfer > 0`）隔开的内部空闲分钟总和；起床到首项、末项到入睡不计，睡眠不计；任务越出清醒时段返回 `null`，此类候选不会因习惯获得提升。
+- 排序（`rankOptionsWithHabit`）：仅对 `ReviewPage` 时间模式下候选列表中、与原始第一名 `_replanCost` 成本向量完全相同的同档候选做次级排序（不生成候选、不重跑求解、不修改候选内容）。先按留白（`preferSpace` 时）再按类别时段匹配数，平手保持原顺序；只有最终第一名变化才返回一句真实原因（空档未严格增加不会用留白理由）。`DayOptimizer` 全日优化 / 精力重规划与跨日方案不参与该次级排序。
+
 ### 5.4 图片识别日程（Kotlin OCR → AI → Dart 确认）
 
 ```mermaid
@@ -508,6 +519,8 @@ Dart 侧封装位置：`NotificationInbox`、`NotificationModel`、`Notification
 | --- | --- | --- | --- |
 | SharedPreferences | `ripple.plan.v2.<yyyy-MM-dd>` | 当天 `SavedPlan` JSON（tasks/appliedTitle/appliedNotices） | 每天一个 key |
 | SharedPreferences | `ripple.plan.v1` + `ripple.plan.legacyDay` | 旧版无日期计划；首次读取归入当天 | 一次性迁移 |
+| SharedPreferences | `ripple.energy.learning.v3` | 精力习惯校准开关/停用/重学截止日 | 单 key |
+| SharedPreferences | `ripple.habit.v1` | 主动改时样本（日期/任务 id/类别/起止分钟）与当天松紧反馈；不含标题 | 写入时剪枝到最近 28 天 |
 | SharedPreferences | `ripple.notice.links.v1` | 事件 id → `[day, taskId]` 或 `null`（已忽略） | 最多 800 条 |
 | SharedPreferences | `ripple.notice.pending.v1` | 待复核 `PendingAddition[]` | 随复核/删除清理（写入侧未设上限） |
 | SharedPreferences | `ripple.notice.imported.v1` / `ripple.notice.reminders.v1` | 已导入 id / 已提醒 key | 最多 800 条 |
@@ -643,6 +656,7 @@ Dart 侧封装位置：`NotificationInbox`、`NotificationModel`、`Notification
 | [core_flow_test.dart](test/core_flow_test.dart) | 陈旧方案拒绝、回前台回到今天、看展示例全流程（创建→冲突→方案→应用→重启保持）、滚动时摘要/FAB 稳定 |
 | [notification_flow_test.dart](test/notification_flow_test.dart) | 设置保存、启动时解析通知自动加入并立即弹窗复核、重复通知三种决策、复核后手动加入、影响预览、缓冲吸收、无关行程、双候选选择并持久化、普通聊天忽略 |
 | [notification_model_test.dart](test/notification_model_test.dart) | 模型 URL 仅 HTTPS、拒绝内嵌凭据/query/fragment |
+| [habit_memory_test.dart](test/habit_memory_test.dart) | 习惯记忆：真实候选 A/B/C 改时与松紧排序、开关/清除/过期/异常回退、采样排除被迫/导入/系统推荐、持久化与兼容、ReviewPage 理由与确认前不写、松紧反馈卡、精力记忆页入口、编辑器保存路径 |
 
 图片识别链路目前**没有自动化测试**（依赖原生 ML Kit 和系统图片选择器），需真机验证：分享图片、加号选图、未配置模型时的引导、无文字图片、多天日程、重复导入同一张图。
 

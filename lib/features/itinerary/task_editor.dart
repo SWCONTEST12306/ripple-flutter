@@ -524,7 +524,7 @@ class _TaskEditorState extends ConsumerState<TaskEditor> {
     );
     _change(
       (controller) => draft == null
-          ? controller.saveTask(task)
+          ? controller.saveTask(task, userReschedule: widget.task != null)
           : controller.addImportedTask(task),
       openSteps: decompose ? task : null,
     );
