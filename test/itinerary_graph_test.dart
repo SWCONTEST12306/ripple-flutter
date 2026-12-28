@@ -9,6 +9,8 @@ import 'package:ripple_app/features/itinerary/itinerary_graph.dart';
 import 'package:ripple_app/features/itinerary/plan_controller.dart';
 import 'package:ripple_app/main.dart';
 
+import 'plan_day_helper.dart';
+
 class _Store implements PlanRepository {
   _Store(List<ItineraryTask> tasks) : plan = SavedPlan(tasks);
   SavedPlan plan;
@@ -163,6 +165,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await selectTomorrow(tester);
     await tester.tap(find.text('关系'));
     await tester.pumpAndSettle();
     return repo;

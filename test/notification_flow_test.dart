@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ripple_app/features/itinerary/itinerary.dart';
 import 'package:ripple_app/features/itinerary/plan_controller.dart';
+import 'package:ripple_app/features/notifications/event_editor.dart';
 import 'package:ripple_app/features/notifications/event_text.dart';
 import 'package:ripple_app/features/notifications/event_understanding.dart';
 import 'package:ripple_app/features/notifications/notification_analysis.dart';
@@ -15,6 +16,7 @@ import 'package:ripple_app/features/notifications/notification_association.dart'
 import 'package:ripple_app/features/notifications/notification_event.dart';
 import 'package:ripple_app/features/notifications/notification_import.dart';
 import 'package:ripple_app/features/notifications/notification_inbox.dart';
+import 'package:ripple_app/features/notifications/notification_inbox_page.dart';
 import 'package:ripple_app/main.dart';
 
 void main() {
@@ -79,6 +81,75 @@ void main() {
     },
   );
 
+  for (final shared in [false, true]) {
+    testWidgets(
+      'add selected tasks from ${shared ? "Android share" : "the add menu"}',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final messenger = tester.binding.defaultBinaryMessenger;
+        _mockChannels(
+          messenger,
+          model: () => {'url': 'https://example.org', 'model': 'test'},
+          onModelSave: (_) {},
+          sources: () => {'authorized': false, 'master': false},
+          onSourcesSave: (_) {},
+          inbox: () => {'authorized': false, 'entries': []},
+        );
+        const text = '明天下午两点在会议室A开会，四点取快递；晚上七点跑步';
+        const share = MethodChannel('ripple/event-text');
+        const analysis = MethodChannel('ripple/event-analysis');
+        String? pending = shared ? text : null;
+        messenger.setMockMethodCallHandler(share, (call) async {
+          expect(call.method, 'take');
+          final message = pending;
+          pending = null;
+          return message;
+        });
+        var requests = 0;
+        messenger.setMockMethodCallHandler(analysis, (_) async {
+          requests++;
+          return null;
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(share, null);
+          messenger.setMockMethodCallHandler(analysis, null);
+        });
+
+        final repository = _MemoryPlans();
+        final now = DateTime.now();
+        final tomorrow = DateTime(now.year, now.month, now.day + 1);
+        await tester.pumpWidget(_app(repository, _MemoryImportStore()));
+        await tester.pumpAndSettle();
+        Future<void> tap(Finder target) async {
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        if (!shared) {
+          await tap(find.byTooltip('添加行程'));
+          await tap(find.text('添加行程'));
+          await tester.enterText(find.byType(TextField).first, text);
+          await tap(find.text('本地识别'));
+        }
+        expect(find.text('一句话添加'), findsOneWidget);
+        expect(find.text('全部加入行程（3）'), findsOneWidget);
+        await tap(find.byType(Checkbox).at(2));
+        expect(repository.days, isEmpty);
+        await tap(find.text('全部加入行程（2）'));
+        expect(requests, 0);
+        expect(repository.days.keys, [tomorrow]);
+        final tasks = repository.days[tomorrow]!.tasks;
+        expect(tasks.map((task) => task.title), ['开会', '取快递']);
+        expect(tasks.map((task) => task.start), [14 * 60, 16 * 60]);
+        expect(tasks.first.location, '会议室A');
+        expect(find.text('一句话添加'), findsNothing);
+      },
+    );
+  }
+
   for (final useLocal in [false, true]) {
     testWidgets('shared text analyzes once on open, local override=$useLocal', (
       tester,
@@ -86,17 +157,10 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       final messenger = tester.binding.defaultBinaryMessenger;
-      const share = MethodChannel('ripple/event-text');
       const analysis = MethodChannel('ripple/event-analysis');
       const text = '明天九点开会';
-      var available = true;
       var calls = 0;
       final reply = Completer<String>();
-      messenger.setMockMethodCallHandler(share, (call) async {
-        if (!available) return null;
-        available = false;
-        return text;
-      });
       messenger.setMockMethodCallHandler(analysis, (call) async {
         calls++;
         expect(call.method, 'analyze');
@@ -105,7 +169,6 @@ void main() {
         return reply.future;
       });
       addTearDown(() {
-        messenger.setMockMethodCallHandler(share, null);
         messenger.setMockMethodCallHandler(analysis, null);
       });
       _mockChannels(
@@ -118,6 +181,8 @@ void main() {
       );
       final repo = _MemoryPlans();
       await tester.pumpWidget(_app(repo, _MemoryImportStore()));
+      await tester.pumpAndSettle();
+      unawaited(_openEventEditor(tester, sharedText: text));
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
@@ -307,8 +372,8 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      await tap(find.byTooltip('添加行程'));
-      await tap(find.text('录入事件'));
+      unawaited(_openEventEditor(tester));
+      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField).first, text);
       expect(find.text('AI 理解'), findsNothing);
       await tap(find.text('附带行程'));
@@ -454,15 +519,7 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       final messenger = tester.binding.defaultBinaryMessenger;
-      const channel = MethodChannel('ripple/event-text');
       const text = '明天15:30在A1会议室召开项目评审';
-      var consumed = false;
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        if (consumed) return null;
-        consumed = true;
-        return text;
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       final entries = <Map<String, Object?>>[];
       _mockChannels(
         messenger,
@@ -492,6 +549,8 @@ void main() {
       );
       final repository = _MemoryPlans();
       await tester.pumpWidget(_app(repository, _MemoryImportStore()));
+      await tester.pumpAndSettle();
+      unawaited(_openEventEditor(tester, sharedText: text));
       await tester.pumpAndSettle();
       expect(find.text('分享文本'), findsOneWidget);
       expect(find.text('项目评审'), findsOneWidget);
@@ -586,9 +645,7 @@ void main() {
     final repository = _MemoryPlans();
     await tester.pumpWidget(_app(repository, _MemoryImportStore()));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('添加行程'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('录入事件'));
+    unawaited(_openEventEditor(tester));
     await tester.pumpAndSettle();
     await tester.tap(find.text('保存事件'));
     await tester.pumpAndSettle();
@@ -610,15 +667,7 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       final messenger = tester.binding.defaultBinaryMessenger;
-      const channel = MethodChannel('ripple/event-text');
       const text = '明天下午两点在会议室A开会，四点取快递；晚上七点跑步';
-      var available = shared;
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        if (!available) return null;
-        available = false;
-        return text;
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       final entries = <Map<String, Object?>>[];
       var writes = 0;
       _mockChannels(
@@ -658,9 +707,9 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      unawaited(_openEventEditor(tester, sharedText: shared ? text : null));
+      await tester.pumpAndSettle();
       if (!shared) {
-        await tap(find.byTooltip('添加行程'));
-        await tap(find.text('录入事件'));
         await tester.enterText(find.byType(TextFormField).first, text);
         await tap(find.text('从原文填入下方字段'));
       }
@@ -1010,12 +1059,20 @@ void main() {
   testWidgets(
     'the delayed notice compares two plans and saves only the selected one',
     (tester) async {
-      final day = DateTime(2026, 11, 25);
+      final now = DateTime.now();
+      final day = DateTime(now.year, now.month, now.day + 1);
       final before = SavedPlan(const Planner().example());
       final repository = _MemoryPlans()..days[day] = before;
       final imports = _MemoryImportStore();
       final links = _MemoryLinkStore();
-      final notice = _delayNotice();
+      final notice = {
+        ..._delayNotice(),
+        'postedAt': DateTime.utc(
+          day.year,
+          day.month,
+          day.day,
+        ).millisecondsSinceEpoch,
+      };
       _mockAssociationInbox(tester, notice);
 
       await tester.pumpWidget(_app(repository, imports, links));
@@ -1248,6 +1305,25 @@ void main() {
       expect(imports.pendingItems, isEmpty);
       expect(find.byTooltip('查看通知关联'), findsOneWidget);
     },
+  );
+}
+
+// Test the event editor's review and correction contract independently of
+// the unified task entry screen used by the add button and Android shares.
+Future<void> _openEventEditor(WidgetTester tester, {String? sharedText}) async {
+  final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+  final key = await navigator.push<String>(
+    MaterialPageRoute(
+      builder: (_) =>
+          EventEditor(sharedText: sharedText, day: planDay(DateTime.now())),
+    ),
+  );
+  if (key == null || !navigator.mounted) return;
+  await navigator.push<void>(
+    MaterialPageRoute(
+      builder: (_) =>
+          NotificationInboxPage(initialKey: key, onViewPlan: (_) {}),
+    ),
   );
 }
 

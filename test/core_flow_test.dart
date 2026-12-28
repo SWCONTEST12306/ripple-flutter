@@ -8,6 +8,8 @@ import 'package:ripple_app/features/itinerary/itinerary.dart';
 import 'package:ripple_app/features/itinerary/plan_controller.dart';
 import 'package:ripple_app/main.dart';
 
+import 'plan_day_helper.dart';
+
 void main() {
   test(
     'a stale comparison preserves a plan changed before confirmation',
@@ -113,6 +115,7 @@ void main() {
     expect(find.text('涟漪 · 日程'), findsNothing);
     expect(find.byType(FloatingActionButton), findsOneWidget);
     expect(find.text('查看冲突'), findsNothing);
+    await selectTomorrow(tester);
     await tester.tap(find.text('创建看展示例'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(Card, '周末看展'), findsOneWidget);
